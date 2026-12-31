@@ -24,12 +24,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "Muse"
             VALUE "FileDescription", "EasyMuse 托盘同步工具 (文件/命令/本地代理, EasyTier 组网)"
-            VALUE "FileVersion", "0.4.3"
+            VALUE "FileVersion", "0.4.5"
             VALUE "InternalName", "EasyMuse"
             VALUE "LegalCopyright", "Copyright (c) Muse"
             VALUE "OriginalFilename", "EasyMuse.exe"
             VALUE "ProductName", "EasyMuse"
-            VALUE "ProductVersion", "0.4.3"
+            VALUE "ProductVersion", "0.4.5"
         END
     END
     BLOCK "VarFileInfo"

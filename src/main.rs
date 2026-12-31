@@ -595,17 +595,20 @@ fn easytier_toml(et: &EasyTierCfg) -> String {
     } else {
         toml += &format!("ipv4 = {}\n", q(et.ipv4.trim()));
     }
-    // Virtual NIC name EM_<network suffix> (user spec), e.g. muse-85c726 -> EM_85c726
-    let suffix: String = et.network_name.trim().rsplit('-').next().unwrap_or("")
-        .chars().filter(|c| c.is_ascii_alphanumeric()).take(12).collect();
-    if !suffix.is_empty() {
-        toml += &format!("dev_name = {}\n", q(&format!("EM_{suffix}")));
-    }
     toml += "listeners = [\"tcp://0.0.0.0:11010\", \"udp://0.0.0.0:11010\"]\n";
     toml += &format!("[network_identity]\nnetwork_name = {}\nnetwork_secret = {}\n",
                      q(et.network_name.trim()), q(et.secret.trim()));
     for peer in peers {
         toml += &format!("[[peer]]\nuri = {}\n", q(peer));
+    }
+    // Virtual NIC name EM_<network suffix> (user spec), e.g. muse-85c726
+    // -> EM_85c726. Must live under [flags]: top-level dev_name is silently
+    // dropped by easytier-core (verified: normalized config log shows it
+    // only under [flags]; top-level gave tun dev="et_1" on Windows).
+    let suffix: String = et.network_name.trim().rsplit('-').next().unwrap_or("")
+        .chars().filter(|c| c.is_ascii_alphanumeric()).take(12).collect();
+    if !suffix.is_empty() {
+        toml += &format!("[flags]\ndev_name = {}\n", q(&format!("EM_{suffix}")));
     }
     toml
 }
@@ -789,7 +792,7 @@ impl App {
             self.pair_code = pairing_code(&s);
         }
         self.status = match start_easytier(&self.sh) {
-            Ok(_) => "组网中，复制配对码发给蕊蕊".into(),
+            Ok(_) => "组网中，复制配对码发给 Muse".into(),
             Err(e) => format!("启动失败: {e}"),
         };
     }
@@ -968,7 +971,7 @@ impl eframe::App for App {
                             .fill(blue).rounding(10.0).min_size(egui::vec2(w, 42.0));
                         if ui.add_enabled(!self.pair_code.is_empty(), copy).clicked() {
                             ctx.copy_text(self.pair_code.clone());
-                            self.status = "配对码已复制，发给蕊蕊".into();
+                            self.status = "配对码已复制，发给 Muse".into();
                         }
                         let main_btn = egui::Button::new(
                             egui::RichText::new(if running { "停止" } else { "一键开局" }).size(15.0))
@@ -1390,7 +1393,7 @@ mod tests {
         assert!(t.contains("network_name = \"net\""));
         assert!(t.contains(DEFAULT_PEER));
         assert!(t.contains("tcp://0.0.0.0:11010"));
-        assert!(t.contains("dev_name = \"EM_net\""));
+        assert!(t.contains("[flags]\ndev_name = \"EM_net\""));
     }
 
     #[test]

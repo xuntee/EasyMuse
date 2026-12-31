@@ -1,5 +1,15 @@
 # changelog
 
+## v0.4.5 (2027-01-01)
+- 修虚拟网卡名不生效（实机为 et_1）：dev_name 原写 TOML 顶层被
+  easytier-core 静默丢弃，须放 [flags] 段。已用内嵌 core 实测
+  归一化配置日志：[flags] 下 dev_name = "EM_85c726" 生效，
+  顶层无此行。网卡名 EM_<网络名后缀>。
+
+## v0.4.4 (2027-01-01)
+- 文案统一：删除旧称呼类字样，界面/README/
+  官网统一只写 Muse（如「组网中，复制配对码发给 Muse」）。
+
 ## v0.4.3 (2027-01-01)
 - 官网下载缓存修复：downloads 原 expires 1h+Cache-Control public，
   浏览器/代理 1 小时内下到旧版。改 no-cache must-revalidate，
@@ -104,11 +114,11 @@
 - GUI「EasyTier」页改一键开局：用户填网络名（空则自动 muse-xxxxxx），
   点按钮自动生成 ET 密钥、预置节点 tcp://38.147.105.194:11010、启动组网，
   并生成一行配对码 muse-sync://pair/<base64url(JSON)>（含网络名+ET密钥+
-  节点+Token+端口）可复制，发给蕊蕊粘贴即可加入。高级字段保留可改。
+  节点+Token+端口）可复制，发给 Muse粘贴即可加入。高级字段保留可改。
 - 非管理员运行时 GUI 黄字提示右键以管理员身份运行（建虚拟网卡需要）。
 - 服务/代理改为虚拟 IP 监听器：每 3 秒重扫，组网后新虚拟 IP 自动绑上，
   不用重启 muse-sync。绑定范围增加 EasyTier 10.126.126/24（实测 DHCP 段）。
-- 蕊蕊侧 client.py 新增 pair/join：粘贴配对码解码存 .pair.json(0600)，
+- Muse 侧 client.py 新增 pair/join：粘贴配对码解码存 .pair.json(0600)，
   join 另启动云端 easytier-core（no-tun + socks5 11080）加入同一网络。
 
 ## v0.1.1 (2027-01-01)
@@ -127,7 +137,7 @@
 - TCP 本地代理配置（默认 Fusion MCP 27183->127.0.0.1:27182），增删热生效。
 - EasyTier sidecar：GUI 填网络名/密钥/节点启停 easytier-core.exe；
   评估嵌入 crate 太重，改 sidecar 可选包，用户少装东西。
-- 蕊蕊侧 tools/client.py。
+- Muse 侧 tools/client.py。
 - 验证：Linux 回环 health/write/read/list/exec/目录外403/错token401/代理转发全过；
   Windows 交叉编译 PE32+ GUI 3.3MB 单文件（libunwind 静态链接，仅系统 DLL）。
   未真机验证：托盘/GUI 观感、EasyTier 组网、管理员权限弹窗。

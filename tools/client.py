@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""EasyMuse client (蕊蕊 side).
+"""EasyMuse client (Muse side).
 
 Usage:
   MUSE_SYNC_TOKEN=xxx client.py --host 100.x.x.x health
