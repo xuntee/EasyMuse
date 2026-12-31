@@ -1,6 +1,9 @@
 # changelog
 
 ## v0.4.3 (2027-01-01)
+- 官网下载缓存修复：downloads 原 expires 1h+Cache-Control public，
+  浏览器/代理 1 小时内下到旧版。改 no-cache must-revalidate，
+  产品页下载链接带版本号文件名 EasyMuse-v0.4.3.exe 等。
 - 设置页参照截图改列表式：设置项一行一条，左侧标题+说明、
   右侧开关/值/控件，干净分隔线，分组 通用/Token/目录外授权/
   本地代理/EasyTier 高级。
