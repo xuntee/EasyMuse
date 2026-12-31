@@ -84,3 +84,9 @@
   Muse、FileDescription 中文、OriginalFilename），右键属性可见。
 - 验证：Windows 交叉编译 PE32+ GUI 成功，.rsrc 段含图标与版本字符串，
   仅依赖系统 DLL；Linux cargo check 通过。未真机验证托盘点击。
+
+## v0.3.0 (2027-01-01)
+- 重命名 muse-sync -> EasyMuse（exe/GUI/托盘/资源/配对码 EasyMuse://pair/配置 EasyMuse.json）
+- Linux 版：内嵌 easytier-mini-linux（官方 v2.7.2, sha256 5583db08e9b96a2b5c0ca5c9a6e1a39c1a5c16621db272d0a6a146bb4fc165da），单文件
+- 默认公共节点改 tcp://public.easymuse.cn:11010（自建 easytier-mini 公共节点，disable_relay_data 只发现不转发流量，systemd easymuse-public 自启，服务器 usa2.zbkit.com /opt/easymuse）
+- 静态产品页 site/index.html 部署 https://easymuse.cn（/www/wwwroot/easymuse.cn），含 Win/Linux 下载与一键复制 agent 说明

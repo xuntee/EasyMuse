@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""muse-sync client (蕊蕊 side).
+"""EasyMuse client (蕊蕊 side).
 
 Usage:
   MUSE_SYNC_TOKEN=xxx client.py --host 100.x.x.x health
@@ -9,9 +9,9 @@ Usage:
   ... exec "<command>" [cwd]
 Host is the PC's Tailscale (100.x) or EasyTier (10.144.144.x) IP.
 
-Pairing (one line code from muse-sync GUI "一键开局"):
-  client.py pair "muse-sync://pair/<base64>"   # decode + save .pair.json (0600)
-  client.py join "muse-sync://pair/<base64>"   # pair + start cloud EasyTier
+Pairing (one line code from EasyMuse GUI "一键开局"):
+  client.py pair "EasyMuse://pair/<base64>"   # decode + save .pair.json (0600)
+  client.py join "EasyMuse://pair/<base64>"   # pair + start cloud EasyTier
                                                # (no-tun + socks5 11080)
 """
 import argparse, base64, json, os, subprocess, sys, urllib.request, urllib.parse
@@ -28,7 +28,7 @@ def main():
         raw = code.split("/pair/", 1)[-1]
         raw += "=" * (-len(raw) % 4)
         info = json.loads(base64.urlsafe_b64decode(raw))
-        assert info.get("app") == "muse-sync", "not a muse-sync pairing code"
+        assert info.get("app") == "EasyMuse", "not a EasyMuse pairing code"
         here = os.path.dirname(os.path.abspath(__file__))
         pair_path = os.path.join(here, ".pair.json")
         with open(pair_path, "w") as f:

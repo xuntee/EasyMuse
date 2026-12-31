@@ -1,19 +1,19 @@
-# muse-sync
+# EasyMuse
 
 Rust 小工具（参考 QCCOM 的 egui 单文件形态）：任务栏托盘 + 小窗口，没有大黑框。
 蕊蕊通过它读写你电脑文件、执行命令、转发本地服务（MCP），不用每次复制文件。
 
 ## 用法
 
-1. 把 `muse-sync.exe` 放到你想当工作目录的文件夹（**默认工作目录 = 程序所在目录**），双击运行。
+1. 把 `EasyMuse.exe` 放到你想当工作目录的文件夹（**默认工作目录 = 程序所在目录**），双击运行。
 2. 首次自动生成 Token，窗口「授权」页可添加/删除 Token；把 Token 发给蕊蕊一次。
 3. 关闭窗口 = 最小化到托盘；托盘图标右键「打开 / 退出」。
 4. 组网二选一：
-   - **EasyTier 一键开局（推荐，一个文件）**：核心已内置在 muse-sync.exe 里。
+   - **EasyTier 一键开局（推荐，一个文件）**：核心已内置在 EasyMuse.exe 里。
      右键**以管理员身份运行**，到「EasyTier」页填一个网络名（自己定），
      点「一键开局」，把生成的一行配对码发给蕊蕊，她粘贴即可加入同一网络。
      组网后虚拟 IP 自动绑上，不用重启。
-   - Tailscale：已装的话 muse-sync 自动绑 `100.x` IP，不用配置。
+   - Tailscale：已装的话 EasyMuse 自动绑 `100.x` IP，不用配置。
 
 ## 权限模型
 
@@ -36,7 +36,7 @@ Rust 小工具（参考 QCCOM 的 egui 单文件形态）：任务栏托盘 + �
 
 ## 配置
 
-程序同目录 `muse-sync.json`：端口（默认 27185）、工作目录（空=程序目录）、
+程序同目录 `EasyMuse.json`：端口（默认 27185）、工作目录（空=程序目录）、
 Token 列表、已记住授权规则、代理列表、EasyTier 网络名/密钥/节点。
 GUI 里改的都会存这里。
 
@@ -44,8 +44,8 @@ GUI 里改的都会存这里。
 
 v0.2.2 起内嵌官方 core-only 精简版 `easytier-mini`（v2.7.2，只保留 TCP/UDP
 组网 + TUN + UDP 打洞 + DHCP + AES-GCM，裁掉 web/quic/wireguard/kcp/
-fake-tcp/魔法 DNS 等）+ `wintun.dll`，XZ 压缩嵌入 muse-sync.exe
-（单文件约 5.6MB），启动组网时解压释放到 `.muse-sync-bin/` 并生成
+fake-tcp/魔法 DNS 等）+ `wintun.dll`，XZ 压缩嵌入 EasyMuse.exe
+（单文件约 5.6MB），启动组网时解压释放到 `.EasyMuse-bin/` 并生成
 TOML 配置拉起。assets/ 二进制不入 git，重编前从官方 easytier-mini
 release 放回 assets/ 并跑 `tools/pack-assets.py`，交叉编译用
 `tools/build-windows.sh`。

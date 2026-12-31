@@ -5,3 +5,8 @@ assets/*.exe
 assets/*.dll
 tools/.pair.json
 assets/*.xz
+
+dist/
+site/downloads/
+assets/easytier-mini-linux
+assets/*.xz

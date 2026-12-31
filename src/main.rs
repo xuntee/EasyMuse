@@ -1,4 +1,4 @@
-// muse-sync: small tray GUI + token HTTP API for file/command access and
+// EasyMuse: small tray GUI + token HTTP API for file/command access and
 // local TCP proxying (e.g. Fusion MCP on 127.0.0.1:27182).
 // Workdir (exe dir by default) is open; outside paths need GUI approval,
 // which can be remembered as a rule and deleted later.
@@ -80,26 +80,31 @@ type Sh = Arc<Mutex<Shared>>;
 
 // EasyTier core embedded XZ-compressed into the single exe (Windows build).
 // Decompressed and released to
-// <exe_dir>/.muse-sync-bin/ on first start. Source: official v2.7.2 release,
+// <exe_dir>/.EasyMuse-bin/ on first start. Source: official v2.7.2 release,
 // sha256 recorded in docs/changelog.md. Linux build keeps empty (sidecar path
 // still works for local testing).
 // Official easytier-mini v2.7.2 (core-only: TCP/UDP tunnels + TUN + UDP
 // hole punching + DHCP + AES-GCM; no web/quic/wireguard/kcp/fake-tcp/
 // magic-dns/socks5), embedded XZ-compressed (v0.2.2 slimming: full core
-// 23.7MB -> mini 5.6MB -> xz 2.0MB, muse-sync.exe 27.6MB -> ~5.7MB).
+// 23.7MB -> mini 5.6MB -> xz 2.0MB, EasyMuse.exe 27.6MB -> ~5.7MB).
 // Regenerate with tools/pack-assets.py after replacing
 // assets/easytier-mini.exe / wintun.dll; raw lengths below must match.
 #[cfg(windows)]
 const ET_CORE_XZ: &[u8] = include_bytes!("../assets/easytier-mini.exe.xz");
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+const ET_CORE_XZ: &[u8] = include_bytes!("../assets/easytier-mini-linux.xz");
+#[cfg(not(any(windows, target_os = "linux")))]
 const ET_CORE_XZ: &[u8] = &[];
 #[cfg(windows)]
 const ET_WINTUN_XZ: &[u8] = include_bytes!("../assets/wintun.dll.xz");
 #[cfg(not(windows))]
 const ET_WINTUN_XZ: &[u8] = &[];
+#[cfg(windows)]
 const ET_CORE_RAW_LEN: u64 = 5566464;
+#[cfg(not(windows))]
+const ET_CORE_RAW_LEN: u64 = 4920848;
 const ET_WINTUN_RAW_LEN: u64 = 427552;
-const DEFAULT_PEER: &str = "tcp://38.147.105.194:11010";
+const DEFAULT_PEER: &str = "tcp://public.easymuse.cn:11010";
 
 fn gen_token() -> String {
     use rand::Rng;
@@ -107,7 +112,7 @@ fn gen_token() -> String {
     (0..32).map(|_| format!("{:x}", rng.gen_range(0..16))).collect()
 }
 
-/// Hide the console window of every child process. muse-sync is a GUI
+/// Hide the console window of every child process. EasyMuse is a GUI
 /// subsystem exe (no console of its own), so any child (ipconfig every
 /// 3s, net session, cmd /C, easytier-core) would flash a black box
 /// without CREATE_NO_WINDOW.
@@ -256,7 +261,7 @@ fn handle(sh: &Sh, mut req: tiny_http::Request) {
     if path_only == "/health" {
         let s = sh.lock().unwrap();
         return respond_json(req, 200, serde_json::json!({
-            "ok": true, "app": "muse-sync", "version": env!("CARGO_PKG_VERSION"),
+            "ok": true, "app": "EasyMuse", "version": env!("CARGO_PKG_VERSION"),
             "workdir": s.workdir().to_string_lossy(),
             "bind": s.bind_ips.iter().map(|i| i.to_string()).collect::<Vec<_>>(),
         }));
@@ -313,7 +318,7 @@ fn handle(sh: &Sh, mut req: tiny_http::Request) {
                 return respond_json(req, 400, serde_json::json!({"error": "read body failed"}));
             }
             if let Some(parent) = p.parent() { let _ = std::fs::create_dir_all(parent); }
-            let tmp = p.with_extension("muse-sync-tmp");
+            let tmp = p.with_extension("EasyMuse-tmp");
             let ok = std::fs::write(&tmp, &data).and_then(|_| std::fs::rename(&tmp, &p));
             match ok {
                 Ok(_) => {
@@ -380,7 +385,7 @@ fn handle(sh: &Sh, mut req: tiny_http::Request) {
 
 fn start_server(sh: &Sh) {
     // Watcher: re-scan virtual IPs every 3s so an EasyTier network started
-    // after muse-sync gets bound without restarting the app.
+    // after EasyMuse gets bound without restarting the app.
     let shw = sh.clone();
     std::thread::spawn(move || {
         let mut bound: HashSet<IpAddr> = HashSet::new();
@@ -485,22 +490,30 @@ fn start_proxies(sh: &Sh) {
 }
 
 fn easytier_exe(shared: &Shared) -> PathBuf {
-    let mini = shared.exe_dir.join("easytier-mini.exe");
-    if mini.exists() { mini } else { shared.exe_dir.join("easytier-core.exe") }
+    #[cfg(windows)]
+    { let mini = shared.exe_dir.join("easytier-mini.exe");
+      if mini.exists() { mini } else { shared.exe_dir.join("easytier-core.exe") } }
+    #[cfg(not(windows))]
+    { let mini = shared.exe_dir.join("easytier-mini");
+      if mini.exists() { mini } else { shared.exe_dir.join("easytier-core") } }
 }
 
-/// Release embedded easytier-mini + wintun.dll to .muse-sync-bin/ (rewrite
+/// Release embedded easytier-mini + wintun.dll to .EasyMuse-bin/ (rewrite
 /// only when size differs). Returns the exe path to run.
 fn ensure_easytier(shared: &Shared) -> Result<PathBuf, String> {
     if ET_CORE_XZ.is_empty() {
         let exe = easytier_exe(shared);
         if exe.exists() { return Ok(exe); }
-        return Err("embedded EasyTier not in this build and no easytier-mini.exe/easytier-core.exe beside muse-sync.exe".into());
+        return Err("embedded EasyTier not in this build and no easytier-mini.exe/easytier-core.exe beside EasyMuse.exe".into());
     }
-    let dir = shared.exe_dir.join(".muse-sync-bin");
+    let dir = shared.exe_dir.join(".EasyMuse-bin");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    for (name, xz, raw_len) in [("easytier-mini.exe", ET_CORE_XZ, ET_CORE_RAW_LEN),
-                                ("wintun.dll", ET_WINTUN_XZ, ET_WINTUN_RAW_LEN)] {
+    #[cfg(windows)]
+    let files: &[(&str, &[u8], u64)] = &[("easytier-mini.exe", ET_CORE_XZ, ET_CORE_RAW_LEN),
+                                ("wintun.dll", ET_WINTUN_XZ, ET_WINTUN_RAW_LEN)];
+    #[cfg(not(windows))]
+    let files: &[(&str, &[u8], u64)] = &[("easytier-mini", ET_CORE_XZ, ET_CORE_RAW_LEN)];
+    for (name, xz, raw_len) in files.iter().copied() {
         let path = dir.join(name);
         let stale = std::fs::metadata(&path).map(|m| m.len() != raw_len).unwrap_or(true);
         if stale {
@@ -515,7 +528,12 @@ fn ensure_easytier(shared: &Shared) -> Result<PathBuf, String> {
             std::fs::rename(&tmp, &path).map_err(|e| format!("release {name}: {e}"))?;
         }
     }
-    Ok(dir.join("easytier-mini.exe"))
+    #[cfg(windows)] { Ok(dir.join("easytier-mini.exe")) }
+    #[cfg(not(windows))]
+    { let p = dir.join("easytier-mini");
+      #[cfg(unix)] { use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)); }
+      Ok(p) }
 }
 
 fn is_admin() -> bool {
@@ -548,19 +566,19 @@ fn pairing_code(shared: &Shared) -> String {
     let peers = if et.peers.trim().is_empty() { DEFAULT_PEER.to_string() } else { et.peers.trim().to_string() };
     let token = shared.cfg.tokens.first().map(|t| t.token.clone()).unwrap_or_default();
     let v = serde_json::json!({
-        "v": 1, "app": "muse-sync",
+        "v": 1, "app": "EasyMuse",
         "network_name": et.network_name.trim(),
         "secret": et.secret.trim(),
         "peers": peers, "token": token, "port": shared.cfg.port,
     });
-    format!("muse-sync://pair/{}", b64url_encode(v.to_string().as_bytes()))
+    format!("EasyMuse://pair/{}", b64url_encode(v.to_string().as_bytes()))
 }
 /// TOML config for easytier-mini (full core accepts the same file).
 fn easytier_toml(et: &EasyTierCfg) -> String {
     let peers: Vec<&str> = et.peers.split(',').map(|x| x.trim()).filter(|x| !x.is_empty()).collect();
     let peers: Vec<&str> = if peers.is_empty() { vec![DEFAULT_PEER] } else { peers };
     let q = |v: &str| serde_json::to_string(v).unwrap_or_else(|_| "\"\"".into());
-    let mut toml = String::from("instance_name = \"muse-sync\"\n");
+    let mut toml = String::from("instance_name = \"EasyMuse\"\n");
     if !et.hostname.trim().is_empty() {
         toml += &format!("hostname = {}\n", q(et.hostname.trim()));
     }
@@ -587,9 +605,9 @@ fn start_easytier(sh: &Sh) -> Result<(), String> {
         return Err("network name / secret required".into());
     }
     // easytier-mini takes only --config <TOML>. The file holds the network
-    // secret; it lives in .muse-sync-bin/, same trust as muse-sync.json.
+    // secret; it lives in .EasyMuse-bin/, same trust as EasyMuse.json.
     let toml = easytier_toml(&et);
-    let cfg_path = exe.parent().unwrap_or(&s.exe_dir).join("muse-sync-et.toml");
+    let cfg_path = exe.parent().unwrap_or(&s.exe_dir).join("EasyMuse-et.toml");
     std::fs::write(&cfg_path, toml).map_err(|e| format!("write {}: {e}", cfg_path.display()))?;
     let mut cmd = Command::new(&exe);
     cmd.arg("--config").arg(&cfg_path);
@@ -672,7 +690,7 @@ impl eframe::App for App {
 
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.horizontal(|ui| {
-                ui.heading("muse-sync");
+                ui.heading("EasyMuse");
                 ui.label(env!("CARGO_PKG_VERSION"));
             });
             ui.horizontal(|ui| {
@@ -794,10 +812,10 @@ impl eframe::App for App {
                 }
                 3 => {
                     ui.heading("EasyTier 一键开局");
-                    ui.label("核心已内置在 muse-sync.exe 里，一个文件就行，不用再放 easytier-core.exe。");
+                    ui.label("核心已内置在 EasyMuse.exe 里，一个文件就行，不用再放 easytier-core.exe。");
                     if !is_admin() {
                         ui.colored_label(egui::Color32::YELLOW,
-                            "当前不是管理员运行：建虚拟网卡可能失败。右键 muse-sync.exe → 以管理员身份运行。");
+                            "当前不是管理员运行：建虚拟网卡可能失败。右键 EasyMuse.exe → 以管理员身份运行。");
                     }
                     let (et, running) = {
                         let s = self.sh.lock().unwrap();
@@ -846,7 +864,7 @@ impl eframe::App for App {
                         }
                     }
                     if running {
-                        ui.label("EasyTier 运行中。组网成功后虚拟 IP 自动绑上，不用重启 muse-sync。");
+                        ui.label("EasyTier 运行中。组网成功后虚拟 IP 自动绑上，不用重启 EasyMuse。");
                         if ui.button("停止 EasyTier").clicked() { stop_easytier(&self.sh); }
                     }
                     ui.separator();
@@ -884,7 +902,7 @@ impl eframe::App for App {
 }
 
 /// 32x32 RGBA app icon (blue rounded square, white sync arrows), same artwork
-/// as assets/muse-sync.ico embedded in the exe resources.
+/// as assets/EasyMuse.ico embedded in the exe resources.
 const ICON32: &[u8] = include_bytes!("../assets/icon32.rgba");
 
 #[cfg(windows)]
@@ -904,7 +922,7 @@ fn show_window(ctx: &egui::Context) {
 fn make_tray(ctx: egui::Context, sh: Sh) -> Option<tray_icon::TrayIcon> {
     use tray_icon::menu::{Menu, MenuItem, PredefinedMenuItem};
     let menu = Menu::new();
-    let open = MenuItem::with_id("open", "打开 muse-sync", true, None);
+    let open = MenuItem::with_id("open", "打开 EasyMuse", true, None);
     let quit = MenuItem::with_id("quit", "退出", true, None);
     let _ = menu.append(&open);
     let _ = menu.append(&PredefinedMenuItem::separator());
@@ -943,7 +961,7 @@ fn make_tray(ctx: egui::Context, sh: Sh) -> Option<tray_icon::TrayIcon> {
     };
     match tray_icon::TrayIconBuilder::new()
         .with_menu(Box::new(menu))
-        .with_tooltip("muse-sync")
+        .with_tooltip("EasyMuse")
         .with_icon(icon)
         .with_menu_on_left_click(false)
         .build()
@@ -965,7 +983,7 @@ fn main() {
     let exe_dir = std::env::current_exe().ok()
         .and_then(|p| p.parent().map(|p| p.to_path_buf()))
         .unwrap_or_else(|| PathBuf::from("."));
-    let cfg_path = exe_dir.join("muse-sync.json");
+    let cfg_path = exe_dir.join("EasyMuse.json");
     let mut cfg: Config = std::fs::read_to_string(&cfg_path).ok()
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_default();
@@ -1006,13 +1024,13 @@ fn main() {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([460.0, 420.0])
-            .with_title("muse-sync")
+            .with_title("EasyMuse")
             .with_icon(egui::IconData {
                 rgba: ICON32.to_vec(), width: 32, height: 32,
             }),
         ..Default::default()
     };
-    let _ = eframe::run_native("muse-sync", options, Box::new(move |cc| {
+    let _ = eframe::run_native("EasyMuse", options, Box::new(move |cc| {
         setup_cjk_font(&cc.egui_ctx);
         #[cfg(windows)]
         { app._tray = make_tray(cc.egui_ctx.clone(), sh_for_tray); }
@@ -1074,7 +1092,7 @@ mod tests {
 
     #[test]
     fn xz_roundtrip() {
-        let raw = b"muse-sync easytier-mini payload".repeat(100);
+        let raw = b"EasyMuse easytier-mini payload".repeat(100);
         let mut packed = Vec::new();
         lzma_rs::xz_compress(&mut std::io::Cursor::new(&raw), &mut packed).unwrap();
         let mut out = Vec::new();

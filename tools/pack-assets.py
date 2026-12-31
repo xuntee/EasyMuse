@@ -4,7 +4,7 @@
 Run after replacing assets/easytier-mini.exe / assets/wintun.dll with a new
 official release, then update ET_CORE_RAW_LEN / ET_WINTUN_RAW_LEN in
 src/main.rs to the raw sizes printed here. The .xz files are gitignored
-like the raw binaries; muse-sync decompresses them on first EasyTier start
+like the raw binaries; EasyMuse decompresses them on first EasyTier start
 (lzma-rs, pure Rust). XZ preset 9e: mini 5.6MB -> 2.0MB.
 """
 import hashlib
