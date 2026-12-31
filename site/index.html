@@ -3,7 +3,7 @@
 <title>EasyMuse - 让 Muse 直接操作你的电脑</title>
 <style>body{font-family:system-ui,"Microsoft YaHei",sans-serif;max-width:860px;margin:0 auto;padding:40px 20px;color:#1a1a2e;background:#f7f8fc}h1{font-size:44px;margin:0}.sub{color:#555;font-size:18px}.card{background:#fff;border-radius:14px;padding:24px;margin:20px 0;box-shadow:0 2px 12px rgba(0,0,0,.06)}a.btn{display:inline-block;background:#2563eb;color:#fff;padding:14px 28px;border-radius:10px;text-decoration:none;font-size:17px;margin:6px 8px 6px 0}a.btn.linux{background:#374151}button{background:#059669;color:#fff;border:0;padding:14px 28px;border-radius:10px;font-size:17px;cursor:pointer}pre{background:#111827;color:#e5e7eb;padding:18px;border-radius:10px;white-space:pre-wrap;font-size:14px;line-height:1.6}li{margin:8px 0;line-height:1.6}.ver{color:#888}</style></head><body>
 <h1>EasyMuse</h1><p class="sub">一个小工具，让 Muse 直接读写你电脑上的文件、执行命令、访问本地服务。内置 EasyTier 组网，一键开局。</p>
-<div class="card"><h2>下载最新版 <span class="ver">v0.3.1</span></h2>
+<div class="card"><h2>下载最新版 <span class="ver">v0.4.0</span></h2>
 <a class="btn" href="downloads/EasyMuse.exe">Windows 版 EasyMuse.exe</a>
 <a class="btn linux" href="downloads/EasyMuse-linux-x86_64">Linux 版 (x86_64)</a>
 <p>单文件，无需安装。Windows 右键以管理员身份运行（组网建虚拟网卡需要）；Linux <code>chmod +x EasyMuse-linux-x86_64</code> 后运行（组网需 sudo）。</p></div>
@@ -16,5 +16,5 @@
 <div class="card"><h2>发给 Muse 的说明（一键复制）</h2>
 <button onclick="navigator.clipboard.writeText(document.getElementById('agent').innerText).then(()=>this.innerText='已复制 ✓')">一键复制</button>
 <pre id="agent">访问 https://easymuse.cn 下载并根据提示操作</pre></div>
-<p class="ver">EasyMuse v0.3.1 · Rust + egui · 内置 easytier-core 全量核心（支持 TCP 打洞） · Token 鉴权</p>
+<p class="ver">EasyMuse v0.4.0 · Rust + egui · 内置 easytier-core 全量核心（支持 TCP 打洞） · Token 鉴权</p>
 </body></html>

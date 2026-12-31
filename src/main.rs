@@ -59,6 +59,8 @@ struct Shared {
     log: Vec<String>,
     bind_ips: Vec<IpAddr>,
     et_child: Option<Child>,
+    et_started_at: Option<Instant>,
+    et_error: String,
     headless: bool,
 }
 impl Shared {
@@ -588,6 +590,12 @@ fn easytier_toml(et: &EasyTierCfg) -> String {
     } else {
         toml += &format!("ipv4 = {}\n", q(et.ipv4.trim()));
     }
+    // Virtual NIC name EM_<network suffix> (user spec), e.g. muse-85c726 -> EM_85c726
+    let suffix: String = et.network_name.trim().rsplit('-').next().unwrap_or("")
+        .chars().filter(|c| c.is_ascii_alphanumeric()).take(12).collect();
+    if !suffix.is_empty() {
+        toml += &format!("dev_name = {}\n", q(&format!("EM_{suffix}")));
+    }
     toml += "listeners = [\"tcp://0.0.0.0:11010\", \"udp://0.0.0.0:11010\"]\n";
     toml += &format!("[network_identity]\nnetwork_name = {}\nnetwork_secret = {}\n",
                      q(et.network_name.trim()), q(et.secret.trim()));
@@ -612,14 +620,88 @@ fn start_easytier(sh: &Sh) -> Result<(), String> {
     std::fs::write(&cfg_path, toml).map_err(|e| format!("write {}: {e}", cfg_path.display()))?;
     let mut cmd = Command::new(&exe);
     cmd.arg("--config").arg(&cfg_path);
-    cmd.current_dir(exe.parent().unwrap_or(&s.exe_dir)).stdout(Stdio::null()).stderr(Stdio::null());
+    cmd.current_dir(exe.parent().unwrap_or(&s.exe_dir))
+        .stdout(Stdio::piped()).stderr(Stdio::piped());
     match no_window(&mut cmd).spawn() {
-        Ok(child) => { s.et_child = Some(child); s.log("EasyTier started".into()); Ok(()) }
-        Err(e) => Err(e.to_string()),
+        Ok(mut child) => {
+            s.et_started_at = Some(Instant::now());
+            s.et_error.clear();
+            s.log(format!("EasyTier started (pid {})", child.id()));
+            if !is_admin() {
+                s.log("WARN: not admin, TUN virtual NIC creation will likely fail".into());
+            }
+            // Capture core stdout/stderr into log page (was Stdio::null,
+            // so failures were invisible).
+            let sh2 = sh.clone();
+            for pipe in [child.stdout.take().map(|p| Box::new(p) as Box<dyn Read + Send>),
+                         child.stderr.take().map(|p| Box::new(p) as Box<dyn Read + Send>)]
+                .into_iter().flatten() {
+                let sh3 = sh2.clone();
+                std::thread::spawn(move || {
+                    use std::io::BufRead;
+                    for line in std::io::BufReader::new(pipe).lines().map_while(Result::ok) {
+                        let low = line.to_ascii_lowercase();
+                        let mut s = sh3.lock().unwrap();
+                        if low.contains("error") || low.contains("failed")
+                            || low.contains("permission") || low.contains("tun") {
+                            s.et_error = line.clone();
+                        }
+                        s.log(format!("[et] {line}"));
+                    }
+                });
+            }
+            s.et_child = Some(child);
+            drop(s);
+            // TUN / virtual-IP watchdog: if no virtual IP in 20s, say why.
+            let sh4 = sh.clone();
+            std::thread::spawn(move || {
+                for _ in 0..20 {
+                    std::thread::sleep(Duration::from_secs(1));
+                    let s = sh4.lock().unwrap();
+                    if s.et_child.is_none() { return; }
+                    if s.bind_ips.iter().any(|i| !i.is_loopback()) {
+                        drop(s);
+                        sh4.lock().unwrap().log("TUN virtual IP ready".into());
+                        return;
+                    }
+                }
+                let mut s = sh4.lock().unwrap();
+                if s.et_child.is_some() {
+                    let msg = if is_admin() {
+                        "20s no virtual IP: TUN not created or peer unreachable, see [et] log"
+                    } else {
+                        "20s no virtual IP: not admin, TUN cannot be created. Run as administrator"
+                    };
+                    s.et_error = msg.into();
+                    s.log(format!("WARN: {msg}"));
+                }
+            });
+            // Exit watcher: surface early exit instead of fake "running".
+            let sh5 = sh.clone();
+            std::thread::spawn(move || loop {
+                std::thread::sleep(Duration::from_millis(800));
+                let mut s = sh5.lock().unwrap();
+                let exited = match s.et_child.as_mut() {
+                    Some(c) => c.try_wait().ok().flatten(),
+                    None => return,
+                };
+                if let Some(status) = exited {
+                    s.et_child = None;
+                    s.et_started_at = None;
+                    let msg = format!("EasyTier exited: {status}");
+                    if s.et_error.is_empty() { s.et_error = msg.clone(); }
+                    s.log(msg);
+                    return;
+                }
+            });
+            Ok(())
+        }
+        Err(e) => { s.et_error = e.to_string(); Err(e.to_string()) }
     }
 }
 fn stop_easytier(sh: &Sh) {
     let mut s = sh.lock().unwrap();
+    s.et_started_at = None;
     if let Some(mut c) = s.et_child.take() { let _ = c.kill(); s.log("EasyTier stopped".into()); }
 }
 
@@ -638,6 +720,31 @@ struct App {
 }
 impl App {
     fn save_cfg(&self) { self.sh.lock().unwrap().save_to_disk(); }
+
+    fn one_click_start(&mut self) {
+        {
+            let mut s = self.sh.lock().unwrap();
+            if s.cfg.easytier.network_name.trim().is_empty() {
+                s.cfg.easytier.network_name = format!("muse-{}", &gen_token()[..6]);
+            }
+            if s.cfg.easytier.secret.trim().is_empty() {
+                s.cfg.easytier.secret = gen_token();
+            }
+            if s.cfg.easytier.peers.trim().is_empty() {
+                s.cfg.easytier.peers = DEFAULT_PEER.to_string();
+            }
+            if s.cfg.tokens.is_empty() {
+                let tok = gen_token();
+                s.cfg.tokens.push(TokenEntry { name: "pairing".into(), token: tok });
+            }
+            s.save_to_disk();
+            self.pair_code = pairing_code(&s);
+        }
+        self.status = match start_easytier(&self.sh) {
+            Ok(_) => "组网中，复制配对码发给蕊蕊".into(),
+            Err(e) => format!("启动失败: {e}"),
+        };
+    }
 }
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
@@ -689,37 +796,162 @@ impl eframe::App for App {
             }
         }
 
-        egui::CentralPanel::default().show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.heading("EasyMuse");
-                ui.label(env!("CARGO_PKG_VERSION"));
-            });
-            ui.horizontal(|ui| {
-                for (i, name) in ["状态", "授权", "代理", "EasyTier", "日志"].iter().enumerate() {
-                    if ui.selectable_label(self.tab == i, *name).clicked() { self.tab = i; }
+        // ---- clean layout: left nav + big status circle (v0.4.0) ----
+        let blue = egui::Color32::from_rgb(0x4a, 0x5f, 0xd6);
+        let light = egui::Color32::from_rgb(0xf4, 0xf5, 0xfa);
+        ctx.set_visuals(egui::Visuals::light());
+        egui::SidePanel::left("nav").exact_width(76.0)
+            .frame(egui::Frame::none().fill(light).inner_margin(egui::Margin::same(8.0)))
+            .show(ctx, |ui| {
+                ui.add_space(10.0);
+                for (i, icon, name) in [(0usize, "⌂", "主页"), (1, "⚙", "设置"), (2, "☰", "日志")] {
+                    let sel = self.tab == i;
+                    let btn = egui::Button::new(
+                        egui::RichText::new(format!("{icon}\n{name}")).size(13.0)
+                            .color(if sel { blue } else { egui::Color32::DARK_GRAY }))
+                        .fill(if sel { egui::Color32::from_rgb(0xdf, 0xe3, 0xfb) } else { egui::Color32::TRANSPARENT })
+                        .rounding(12.0).min_size(egui::vec2(58.0, 52.0));
+                    if ui.add(btn).clicked() { self.tab = i; }
+                    ui.add_space(6.0);
                 }
+                ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
+                    ui.label(egui::RichText::new(concat!("v", env!("CARGO_PKG_VERSION"))).size(11.0).weak());
+                });
             });
-            ui.separator();
+        egui::CentralPanel::default()
+            .frame(egui::Frame::none().fill(egui::Color32::WHITE)
+                .inner_margin(egui::Margin::same(20.0)))
+            .show(ctx, |ui| {
             match self.tab {
                 0 => {
-                    let (wd, port, ips, ntok) = {
+                    let (running, vip, net, started) = {
                         let s = self.sh.lock().unwrap();
-                        (s.workdir(), s.cfg.port,
-                         s.bind_ips.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(", "),
-                         s.cfg.tokens.len())
+                        let vip = s.bind_ips.iter()
+                            .find(|i| !i.is_loopback()).map(|i| i.to_string());
+                        (s.et_child.is_some(), vip,
+                         s.cfg.easytier.network_name.clone(), s.et_started_at)
                     };
-                    ui.label(format!("工作目录: {}", wd.display()));
-                    ui.label("(默认程序所在目录，目录内操作直接放行)");
-                    ui.label(format!("监听: {ips} : {port}"));
-                    ui.label(format!("Token 数: {ntok}"));
-                    if ntok == 0 { ui.colored_label(egui::Color32::RED, "还没有 Token，去「授权」页添加"); }
-                    ui.label("关闭窗口 = 最小化到托盘，托盘菜单可退出。");
-                    if !self.status.is_empty() { ui.label(&self.status); }
+                    let connected = running && vip.is_some();
+                    ui.vertical_centered(|ui| {
+                        ui.add_space(18.0);
+                        // big status circle, click to start/stop
+                        let (rect, resp) = ui.allocate_exact_size(
+                            egui::vec2(150.0, 150.0), egui::Sense::click());
+                        let c = rect.center();
+                        let col = if connected { blue }
+                            else if running { egui::Color32::from_rgb(0xf0, 0xa0, 0x30) }
+                            else { egui::Color32::from_rgb(0xb8, 0xbc, 0xc8) };
+                        ui.painter().circle_filled(c, 72.0, col);
+                        if running {
+                            // pause bars
+                            for dx in [-16.0f32, 16.0] {
+                                ui.painter().rect_filled(
+                                    egui::Rect::from_center_size(
+                                        c + egui::vec2(dx, 0.0), egui::vec2(14.0, 46.0)),
+                                    4.0, egui::Color32::WHITE);
+                            }
+                        } else {
+                            // play triangle
+                            ui.painter().add(egui::Shape::convex_polygon(
+                                vec![c + egui::vec2(-18.0, -26.0),
+                                     c + egui::vec2(-18.0, 26.0),
+                                     c + egui::vec2(30.0, 0.0)],
+                                egui::Color32::WHITE, egui::Stroke::NONE));
+                        }
+                        if resp.clicked() {
+                            if running { stop_easytier(&self.sh); self.status.clear(); }
+                            else { self.one_click_start(); }
+                        }
+                        resp.on_hover_text(if running { "点击停止" } else { "点击一键开局" });
+                        ui.add_space(14.0);
+                        ui.label(egui::RichText::new(
+                            if connected { "已连接" } else if running { "组网中…" } else { "未连接" })
+                            .size(24.0).strong());
+                        if let Some(t) = started {
+                            let secs = t.elapsed().as_secs();
+                            ui.label(egui::RichText::new(format!(
+                                "{:02}:{:02}:{:02}", secs / 3600, secs / 60 % 60, secs % 60))
+                                .size(15.0).color(blue));
+                        }
+                        ui.add_space(18.0);
+                    });
+                    // node card
+                    egui::Frame::none().fill(light).rounding(14.0)
+                        .inner_margin(egui::Margin::same(16.0)).show(ui, |ui| {
+                        ui.label(egui::RichText::new("当前节点").size(13.0).weak());
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new("public.easymuse.cn").size(16.0).strong());
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                ui.label(egui::RichText::new(
+                                    vip.clone().unwrap_or_else(|| "—".into()))
+                                    .size(14.0).color(egui::Color32::from_rgb(0x2e, 0xa8, 0x4e)));
+                            });
+                        });
+                        ui.add_space(6.0);
+                        ui.label(egui::RichText::new(format!(
+                            "网络 {} · 端口 {}", if net.is_empty() { "未开局" } else { &net },
+                            self.sh.lock().unwrap().cfg.port)).size(13.0).weak());
+                    });
+                    ui.add_space(14.0);
+                    if self.pair_code.is_empty() {
+                        let s = self.sh.lock().unwrap();
+                        if !s.cfg.easytier.network_name.trim().is_empty()
+                            && !s.cfg.easytier.secret.trim().is_empty() {
+                            self.pair_code = pairing_code(&s);
+                        }
+                    }
+                    ui.horizontal(|ui| {
+                        let w = (ui.available_width() - 8.0) / 2.0;
+                        let copy = egui::Button::new(
+                            egui::RichText::new("复制配对码").size(15.0).color(egui::Color32::WHITE))
+                            .fill(blue).rounding(10.0).min_size(egui::vec2(w, 42.0));
+                        if ui.add_enabled(!self.pair_code.is_empty(), copy).clicked() {
+                            ctx.copy_text(self.pair_code.clone());
+                            self.status = "配对码已复制，发给蕊蕊".into();
+                        }
+                        let main_btn = egui::Button::new(
+                            egui::RichText::new(if running { "停止" } else { "一键开局" }).size(15.0))
+                            .fill(egui::Color32::from_rgb(0xe6, 0xe8, 0xf2))
+                            .rounding(10.0).min_size(egui::vec2(w, 42.0));
+                        if ui.add(main_btn).clicked() {
+                            if running { stop_easytier(&self.sh); self.status.clear(); }
+                            else { self.one_click_start(); }
+                        }
+                    });
+                    if !is_admin() {
+                        ui.add_space(8.0);
+                        egui::Frame::none().fill(egui::Color32::from_rgb(0xff, 0xf0, 0xe0))
+                            .rounding(10.0).inner_margin(egui::Margin::same(10.0)).show(ui, |ui| {
+                            ui.colored_label(egui::Color32::from_rgb(0xb0, 0x50, 0x00),
+                                "⚠ 当前不是管理员运行，虚拟网卡建不了。请退出后右键 EasyMuse.exe → 以管理员身份运行");
+                        });
+                    }
+                    let et_error = self.sh.lock().unwrap().et_error.clone();
+                    if !et_error.is_empty() {
+                        ui.add_space(8.0);
+                        ui.colored_label(egui::Color32::from_rgb(0xc0, 0x30, 0x30),
+                            format!("启动问题: {et_error}（日志页看 [et] 详情）"));
+                    }
+                    if !self.status.is_empty() {
+                        ui.add_space(8.0);
+                        ui.label(&self.status);
+                    }
                 }
                 1 => {
-                    ui.heading("Token 授权");
+                    egui::ScrollArea::vertical().show(ui, |ui| {
+                    ui.heading("设置");
+                    ui.add_space(6.0);
+                    let (wd, ips, port) = {
+                        let s = self.sh.lock().unwrap();
+                        (s.workdir(), s.bind_ips.iter().map(|i| i.to_string())
+                            .collect::<Vec<_>>().join(", "), s.cfg.port)
+                    };
+                    ui.label(format!("工作目录: {}", wd.display()));
+                    ui.label(format!("监听: {ips} : {port}"));
+                    ui.separator();
+                    ui.label(egui::RichText::new("Token").strong());
                     ui.horizontal(|ui| {
-                        ui.label("名称:");
                         ui.text_edit_singleline(&mut self.new_token_name);
                         if ui.button("添加").clicked() {
                             let name = if self.new_token_name.trim().is_empty() {
@@ -733,13 +965,8 @@ impl eframe::App for App {
                         }
                     });
                     if !self.last_token.is_empty() {
-                        ui.horizontal(|ui| {
-                            ui.label("新 Token (发给蕊蕊，只显示这一次完整值):");
-                        });
                         ui.text_edit_singleline(&mut self.last_token.clone());
-                        if ui.button("复制").clicked() {
-                            ctx.copy_text(self.last_token.clone());
-                        }
+                        if ui.button("复制新 Token").clicked() { ctx.copy_text(self.last_token.clone()); }
                     }
                     let tokens: Vec<(String, String)> = {
                         let s = self.sh.lock().unwrap();
@@ -759,7 +986,7 @@ impl eframe::App for App {
                         self.save_cfg();
                     }
                     ui.separator();
-                    ui.heading("已记住的目录外授权");
+                    ui.label(egui::RichText::new("已记住的目录外授权").strong());
                     let rules: Vec<(String, String)> = {
                         let s = self.sh.lock().unwrap();
                         s.cfg.rules.iter().map(|r| (r.op.clone(), r.prefix.clone())).collect()
@@ -776,19 +1003,17 @@ impl eframe::App for App {
                         self.sh.lock().unwrap().cfg.rules.remove(i);
                         self.save_cfg();
                     }
-                }
-                2 => {
-                    ui.heading("本地 TCP 代理 (转发到 127.0.0.1 服务)");
-                    ui.label("例: Fusion MCP 27183 -> 127.0.0.1:27182。只绑虚拟网卡+本机。");
+                    ui.separator();
+                    ui.label(egui::RichText::new("本地代理").strong());
                     let proxies: Vec<ProxyCfg> = self.sh.lock().unwrap().cfg.proxies.clone();
-                    let mut del: Option<usize> = None;
+                    let mut delp: Option<usize> = None;
                     for (i, p) in proxies.iter().enumerate() {
                         ui.horizontal(|ui| {
                             ui.label(format!("{} :{} -> {}", p.name, p.listen_port, p.target));
-                            if ui.button("删除").clicked() { del = Some(i); }
+                            if ui.button("删除").clicked() { delp = Some(i); }
                         });
                     }
-                    if let Some(i) = del {
+                    if let Some(i) = delp {
                         self.sh.lock().unwrap().cfg.proxies.remove(i);
                         self.save_cfg();
                     }
@@ -796,7 +1021,7 @@ impl eframe::App for App {
                         ui.label("名称:"); ui.text_edit_singleline(&mut self.proxy_name);
                     });
                     ui.horizontal(|ui| {
-                        ui.label("监听端口:"); ui.text_edit_singleline(&mut self.proxy_port);
+                        ui.label("端口:"); ui.text_edit_singleline(&mut self.proxy_port);
                         ui.label("目标:"); ui.text_edit_singleline(&mut self.proxy_target);
                     });
                     if ui.button("添加代理").clicked() {
@@ -805,76 +1030,19 @@ impl eframe::App for App {
                                 name: self.proxy_name.clone(), listen_port: port,
                                 target: self.proxy_target.trim().to_string() });
                             self.save_cfg();
-                            self.status = "代理已添加，1 秒内生效".into();
-                        } else {
-                            self.status = "端口不对".into();
-                        }
-                    }
-                }
-                3 => {
-                    ui.heading("EasyTier 一键开局");
-                    ui.label("核心已内置在 EasyMuse.exe 里，一个文件就行，不用再放 easytier-core.exe。");
-                    if !is_admin() {
-                        ui.colored_label(egui::Color32::YELLOW,
-                            "当前不是管理员运行：建虚拟网卡可能失败。右键 EasyMuse.exe → 以管理员身份运行。");
-                    }
-                    let (et, running) = {
-                        let s = self.sh.lock().unwrap();
-                        (s.cfg.easytier.clone(), s.et_child.is_some())
-                    };
-                    let mut et2 = et.clone();
-                    ui.horizontal(|ui| {
-                        ui.label("网络名 (自己定一个，蕊蕊用同一个才能组网):");
-                        ui.text_edit_singleline(&mut et2.network_name);
-                    });
-                    if ui.add_enabled(!running, egui::Button::new("一键开局 (生成密钥 + 启动组网 + 生成配对码)")).clicked() {
-                        let mut s = self.sh.lock().unwrap();
-                        if !et2.network_name.trim().is_empty() {
-                            s.cfg.easytier.network_name = et2.network_name.trim().to_string();
-                        }
-                        if s.cfg.easytier.network_name.trim().is_empty() {
-                            s.cfg.easytier.network_name = format!("muse-{}", &gen_token()[..6]);
-                        }
-                        if s.cfg.easytier.secret.trim().is_empty() {
-                            s.cfg.easytier.secret = gen_token();
-                        }
-                        if s.cfg.easytier.peers.trim().is_empty() {
-                            s.cfg.easytier.peers = DEFAULT_PEER.to_string();
-                        }
-                        if s.cfg.tokens.is_empty() {
-                            let tok = gen_token();
-                            s.cfg.tokens.push(TokenEntry { name: "pairing".into(), token: tok });
-                        }
-                        s.save_to_disk();
-                        self.pair_code = pairing_code(&s);
-                        drop(s);
-                        self.status = match start_easytier(&self.sh) {
-                            Ok(_) => "已开局，EasyTier 启动中。把下面一行配对码发给蕊蕊，她粘贴即可加入。".into(),
-                            Err(e) => format!("配对码已生成，但启动失败: {e}"),
-                        };
-                    }
-                    if self.pair_code.is_empty() && !et.network_name.trim().is_empty() && !et.secret.trim().is_empty() {
-                        self.pair_code = pairing_code(&self.sh.lock().unwrap());
-                    }
-                    if !self.pair_code.is_empty() {
-                        ui.label("配对码 (一行，含网络名+ET密钥+节点+Token，发给蕊蕊):");
-                        ui.text_edit_singleline(&mut self.pair_code.clone());
-                        if ui.button("复制配对码").clicked() {
-                            ctx.copy_text(self.pair_code.clone());
-                            self.status = "配对码已复制".into();
-                        }
-                    }
-                    if running {
-                        ui.label("EasyTier 运行中。组网成功后虚拟 IP 自动绑上，不用重启 EasyMuse。");
-                        if ui.button("停止 EasyTier").clicked() { stop_easytier(&self.sh); }
+                            self.status = "代理已添加".into();
+                        } else { self.status = "端口不对".into(); }
                     }
                     ui.separator();
-                    ui.label("高级 (一般不用改):");
+                    ui.label(egui::RichText::new("EasyTier 高级").strong());
+                    let et = self.sh.lock().unwrap().cfg.easytier.clone();
+                    let mut et2 = et.clone();
                     egui::Grid::new("et").show(ui, |ui| {
+                        ui.label("网络名:"); ui.text_edit_singleline(&mut et2.network_name); ui.end_row();
                         ui.label("网络密钥:"); ui.text_edit_singleline(&mut et2.secret); ui.end_row();
-                        ui.label("节点 (逗号分隔):"); ui.text_edit_singleline(&mut et2.peers); ui.end_row();
+                        ui.label("节点:"); ui.text_edit_singleline(&mut et2.peers); ui.end_row();
                         ui.label("主机名:"); ui.text_edit_singleline(&mut et2.hostname); ui.end_row();
-                        ui.label("虚拟 IP (空=自动):"); ui.text_edit_singleline(&mut et2.ipv4); ui.end_row();
+                        ui.label("虚拟 IP:"); ui.text_edit_singleline(&mut et2.ipv4); ui.end_row();
                     });
                     if et2.network_name != et.network_name || et2.secret != et.secret
                         || et2.peers != et.peers || et2.hostname != et.hostname
@@ -883,13 +1051,8 @@ impl eframe::App for App {
                         self.save_cfg();
                         self.pair_code.clear();
                     }
-                    if !running && ui.button("按高级设置启动").clicked() {
-                        self.status = match start_easytier(&self.sh) {
-                            Ok(_) => "EasyTier 已启动".into(),
-                            Err(e) => e,
-                        };
-                    }
                     if !self.status.is_empty() { ui.label(&self.status); }
+                    });
                 }
                 _ => {
                     let log = self.sh.lock().unwrap().log.clone();
@@ -999,7 +1162,7 @@ fn main() {
     }
     let shared = Arc::new(Mutex::new(Shared {
         cfg, cfg_path, exe_dir, pending: vec![], next_id: 0, log: vec![],
-        bind_ips: bind_ips(), et_child: None, headless,
+        bind_ips: bind_ips(), et_child: None, et_started_at: None, et_error: String::new(), headless,
     }));
     if shared.lock().unwrap().cfg.tokens.is_empty() && !headless {
         let tok = gen_token();
@@ -1024,7 +1187,7 @@ fn main() {
     };
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([460.0, 420.0])
+            .with_inner_size([520.0, 560.0])
             .with_title("EasyMuse")
             .with_icon(egui::IconData {
                 rgba: ICON32.to_vec(), width: 32, height: 32,
@@ -1110,6 +1273,7 @@ mod tests {
         assert!(t.contains("network_name = \"net\""));
         assert!(t.contains(DEFAULT_PEER));
         assert!(t.contains("tcp://0.0.0.0:11010"));
+        assert!(t.contains("dev_name = \"EM_net\""));
     }
 
     #[test]

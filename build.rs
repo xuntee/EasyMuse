@@ -18,10 +18,7 @@ fn main() {
 
     // llvm-rc needs the Windows SDK headers (windows.h/winver.h) from the
     // llvm-mingw toolchain; find a toolchain bin dir if one is around.
-    let mut candidates: Vec<PathBuf> = vec![
-        PathBuf::from("llvm-rc"),
-        PathBuf::from("llvm-rc-23"),
-    ];
+    let mut candidates: Vec<PathBuf> = vec![];
     if let Some(home) = std::env::var_os("HOME") {
         let tc = PathBuf::from(home).join("workspace/tools/.toolchain");
         if let Ok(rd) = std::fs::read_dir(&tc) {
@@ -31,6 +28,8 @@ fn main() {
         }
     }
 
+    candidates.push(PathBuf::from("llvm-rc"));
+    candidates.push(PathBuf::from("llvm-rc-23"));
     for rc in candidates {
         let mut cmd = Command::new(&rc);
         cmd.arg("/C").arg("65001"); // app.rc is UTF-8 (Chinese strings)
