@@ -644,8 +644,9 @@ fn start_easytier(sh: &Sh) -> Result<(), String> {
                     for line in std::io::BufReader::new(pipe).lines().map_while(Result::ok) {
                         let low = line.to_ascii_lowercase();
                         let mut s = sh3.lock().unwrap();
-                        if low.contains("error") || low.contains("failed")
-                            || low.contains("permission") || low.contains("tun") {
+                        if !low.contains(" info ")
+                            && (low.contains("error") || low.contains("failed")
+                                || low.contains("permission denied")) {
                             s.et_error = line.clone();
                         }
                         s.log(format!("[et] {line}"));
@@ -663,7 +664,9 @@ fn start_easytier(sh: &Sh) -> Result<(), String> {
                     if s.et_child.is_none() { return; }
                     if s.bind_ips.iter().any(|i| !i.is_loopback()) {
                         drop(s);
-                        sh4.lock().unwrap().log("TUN virtual IP ready".into());
+                        let mut s = sh4.lock().unwrap();
+                        s.et_error.clear();
+                        s.log("TUN virtual IP ready".into());
                         return;
                     }
                 }
@@ -801,15 +804,24 @@ impl eframe::App for App {
         // ---- clean layout: left nav + big status circle (v0.4.0) ----
         let blue = egui::Color32::from_rgb(0x4a, 0x5f, 0xd6);
         let light = egui::Color32::from_rgb(0xf4, 0xf5, 0xfa);
-        ctx.set_visuals(egui::Visuals::light());
+        let mut visuals = egui::Visuals::light();
+        // Input boxes: visible border + slightly grey fill so fields
+        // don't blend into the white background (user screenshot).
+        visuals.extreme_bg_color = egui::Color32::from_rgb(0xf0, 0xf1, 0xf6);
+        for w in [&mut visuals.widgets.inactive, &mut visuals.widgets.hovered,
+                  &mut visuals.widgets.active] {
+            w.bg_stroke = egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(0x9a, 0xa0, 0xb8));
+            w.rounding = egui::Rounding::same(6.0);
+        }
+        ctx.set_visuals(visuals);
         egui::SidePanel::left("nav").exact_width(76.0)
             .frame(egui::Frame::none().fill(light).inner_margin(egui::Margin::same(8.0)))
             .show(ctx, |ui| {
                 ui.add_space(10.0);
-                for (i, icon, name) in [(0usize, "⌂", "主页"), (1, "⚙", "设置"), (2, "☰", "日志")] {
+                for (i, name) in [(0usize, "主页"), (1, "设置"), (2, "日志")] {
                     let sel = self.tab == i;
                     let btn = egui::Button::new(
-                        egui::RichText::new(format!("{icon}\n{name}")).size(13.0)
+                        egui::RichText::new(name).size(15.0)
                             .color(if sel { blue } else { egui::Color32::DARK_GRAY }))
                         .fill(if sel { egui::Color32::from_rgb(0xdf, 0xe3, 0xfb) } else { egui::Color32::TRANSPARENT })
                         .rounding(12.0).min_size(egui::vec2(58.0, 52.0));
@@ -825,7 +837,7 @@ impl eframe::App for App {
                 .inner_margin(egui::Margin::same(20.0)))
             .show(ctx, |ui| {
             match self.tab {
-                0 => {
+                0 => { egui::ScrollArea::vertical().show(ui, |ui| {
                     let (running, vip, net, started) = {
                         let s = self.sh.lock().unwrap();
                         let vip = s.bind_ips.iter()
@@ -926,11 +938,11 @@ impl eframe::App for App {
                         egui::Frame::none().fill(egui::Color32::from_rgb(0xff, 0xf0, 0xe0))
                             .rounding(10.0).inner_margin(egui::Margin::same(10.0)).show(ui, |ui| {
                             ui.colored_label(egui::Color32::from_rgb(0xb0, 0x50, 0x00),
-                                "⚠ 当前不是管理员运行，虚拟网卡建不了。请退出后右键 EasyMuse.exe → 以管理员身份运行");
+                                "当前不是管理员运行，虚拟网卡建不了。请退出后右键 EasyMuse.exe → 以管理员身份运行");
                         });
                     }
                     let et_error = self.sh.lock().unwrap().et_error.clone();
-                    if !et_error.is_empty() {
+                    if !connected && !et_error.is_empty() {
                         ui.add_space(8.0);
                         ui.colored_label(egui::Color32::from_rgb(0xc0, 0x30, 0x30),
                             format!("启动问题: {et_error}（日志页看 [et] 详情）"));
@@ -939,7 +951,7 @@ impl eframe::App for App {
                         ui.add_space(8.0);
                         ui.label(&self.status);
                     }
-                }
+                    }); }
                 1 => {
                     egui::ScrollArea::vertical().show(ui, |ui| {
                     ui.heading("设置");

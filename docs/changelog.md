@@ -1,5 +1,15 @@
 # changelog
 
+## v0.4.2 (2027-01-01)
+- 修导航图标豆腐块：⌂/☰ 在微软雅黑下不显示，导航改纯文字
+  主页/设置/日志；管理员提示 ⚠ 符号一并去掉。
+- 修已连接误报启动问题红框：et_error 触发条件含 "tun"，
+  INFO 行 tun device ready 被当错误。改 INFO 行不触发、
+  只认 error/failed/permission denied，TUN 就绪清错误，
+  已连接时不显示红框。
+- 修主页底部状态截断：主页内容套 ScrollArea 纵向滚动。
+- 设置页输入框加明显边框+浅灰背景（原白底无边框看不见）。
+
 ## v0.4.1 (2027-01-01)
 - 修启动报错 `error: unexpected argument '--config' found`：v0.3.1 换
   全量 easytier-core 后仍沿用 mini 的 `--config <TOML>`，全量 core
