@@ -61,7 +61,8 @@ def main():
             cmd = [core, "--network-name", info["network_name"],
                    "--network-secret", info["secret"],
                    "--no-tun", "true", "-d", "--socks5", "11080",
-                   "--hostname", "muse-cloud"]
+                   # [Muse云端] suffix = system type on the 设备 page
+                   "--hostname", "muse-cloud [Muse云端]"]
             for peer in info["peers"].split(","):
                 if peer.strip():
                     cmd += ["-p", peer.strip()]

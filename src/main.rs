@@ -1088,14 +1088,53 @@ fn pairing_code(shared: &Shared) -> String {
     });
     format!("EasyMuse://pair/{}", b64url_encode(v.to_string().as_bytes()))
 }
+/// OS label announced to the mesh and shown on the 设备 page.
+/// EasyTier's peer list carries no OS field, so the OS rides in the
+/// announced hostname suffix: "zb-works [Windows]". The device page
+/// parses the suffix back out and shows it as the system type.
+fn os_label() -> &'static str {
+    #[cfg(windows)] { "Windows" }
+    #[cfg(target_os = "macos")] { "macOS" }
+    #[cfg(target_os = "linux")] { "Linux" }
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+    { "未知系统" }
+}
+/// This machine's name (for the announced hostname when the user did
+/// not set a custom one; previously EasyTier defaulted it for us, but
+/// we now need the base name to append the OS suffix).
+fn machine_hostname() -> String {
+    for k in ["COMPUTERNAME", "HOSTNAME"] {
+        if let Ok(v) = std::env::var(k) {
+            if !v.trim().is_empty() { return v.trim().to_string(); }
+        }
+    }
+    if let Ok(v) = std::fs::read_to_string("/etc/hostname") {
+        if !v.trim().is_empty() { return v.trim().to_string(); }
+    }
+    if let Ok(out) = no_window(&mut Command::new("hostname")).output() {
+        let v = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if !v.is_empty() { return v; }
+    }
+    String::new()
+}
+/// Hostname announced to the mesh: "<base> [<OS>]".
+fn announced_hostname(custom: &str) -> String {
+    let base = if custom.trim().is_empty() { machine_hostname() }
+               else { custom.trim().to_string() };
+    if base.is_empty() { return String::new(); }
+    if base.ends_with(']') && base.contains(" [") { return base; } // already tagged
+    format!("{base} [{}]", os_label())
+}
+
 /// TOML config for easytier-core (full; TCP hole punching on by default).
 fn easytier_toml(et: &EasyTierCfg) -> String {
     let peers: Vec<&str> = et.peers.split(',').map(|x| x.trim()).filter(|x| !x.is_empty()).collect();
     let peers: Vec<&str> = if peers.is_empty() { vec![DEFAULT_PEER] } else { peers };
     let q = |v: &str| serde_json::to_string(v).unwrap_or_else(|_| "\"\"".into());
     let mut toml = String::from("instance_name = \"EasyMuse\"\n");
-    if !et.hostname.trim().is_empty() {
-        toml += &format!("hostname = {}\n", q(et.hostname.trim()));
+    let host = announced_hostname(&et.hostname);
+    if !host.is_empty() {
+        toml += &format!("hostname = {}\n", q(&host));
     }
     if et.ipv4.trim().is_empty() {
         toml += "dhcp = true\n";
@@ -1439,6 +1478,26 @@ fn query_peers_with(cli: &Path) -> Result<Vec<PeerInfo>, String> {
         lat_ms: get(o, "lat_ms"), tunnel_proto: get(o, "tunnel_proto"),
         nat_type: get(o, "nat_type"),
     }).collect())
+}
+/// (display name, system type) for a peer. New EasyMuse builds announce
+/// "name [Windows|Linux|macOS]" (see announced_hostname); peers without
+/// the tag are inferred where safe (this machine, the public node,
+/// Muse cloud) and honestly labelled 未知系统 otherwise (old version).
+fn peer_name_os(p: &PeerInfo) -> (String, String) {
+    let host = p.hostname.trim();
+    if let Some(open) = host.rfind(" [") {
+        if host.ends_with(']') {
+            let tag = &host[open + 2..host.len() - 1];
+            if ["Windows", "Linux", "macOS", "Muse云端"].contains(&tag) {
+                return (host[..open].to_string(), tag.to_string());
+            }
+        }
+    }
+    let os = if p.cost == "Local" { os_label().to_string() }
+        else if host.starts_with("PublicServer") { "Linux（公共节点）".into() }
+        else if host == "muse-cloud" { "Muse云端".into() }
+        else { "未知系统".into() };
+    (host.to_string(), os)
 }
 fn conn_label(p: &PeerInfo) -> String {
     match p.cost.as_str() {
@@ -1936,13 +1995,17 @@ impl eframe::App for App {
                                                     else { egui::Color32::from_rgb(0x2e, 0xa8, 0x4e) });
                                                 ui.add_space(16.0);
                                                 ui.vertical(|ui| {
+                                                    let (name, os) = peer_name_os(peer);
                                                     ui.label(egui::RichText::new(
-                                                        if peer.hostname.is_empty() { "未知设备" }
-                                                        else { &peer.hostname })
+                                                        if name.is_empty() { "未知设备".to_string() }
+                                                        else { name })
                                                         .size(16.0).strong());
-                                                    ui.label(egui::RichText::new(
-                                                        if peer.ipv4.is_empty() { "无虚拟 IP".to_string() }
-                                                        else { peer.ipv4.clone() })
+                                                    ui.label(egui::RichText::new(format!(
+                                                        "{} · {}",
+                                                        if peer.ipv4.is_empty() {
+                                                            "无虚拟 IP".to_string()
+                                                        } else { peer.ipv4.clone() },
+                                                        os))
                                                         .size(13.0).weak());
                                                 });
                                                 ui.with_layout(
@@ -2661,7 +2724,29 @@ mod tests {
                                hostname: "pc".into(), ipv4: "10.126.126.9".into() };
         let t = easytier_toml(&et);
         assert!(t.contains("ipv4 = \"10.126.126.9\""));
-        assert!(t.contains("hostname = \"pc\""));
+        // announced hostname carries the OS suffix for the 设备 page
+        assert!(t.contains(&format!("hostname = \"pc [{}]\"", os_label())));
         assert_eq!(t.matches("[[peer]]").count(), 2);
+    }
+
+    #[test]
+    fn peer_name_os_parse() {
+        let mk = |hostname: &str, cost: &str| PeerInfo {
+            hostname: hostname.into(), cost: cost.into(), ..Default::default() };
+        assert_eq!(peer_name_os(&mk("zb-works [Windows]", "p2p")),
+                   ("zb-works".into(), "Windows".into()));
+        assert_eq!(peer_name_os(&mk("ZM-SMT [Linux]", "relay(2)")),
+                   ("ZM-SMT".into(), "Linux".into()));
+        assert_eq!(peer_name_os(&mk("muse-cloud [Muse云端]", "relay(2)")),
+                   ("muse-cloud".into(), "Muse云端".into()));
+        // untagged peers: infer only where safe
+        assert_eq!(peer_name_os(&mk("muse-cloud", "relay(2)")).1, "Muse云端");
+        assert_eq!(peer_name_os(&mk("PublicServer_public.easymuse.cn", "p2p")).1,
+                   "Linux（公共节点）");
+        assert_eq!(peer_name_os(&mk("old-pc", "Local")).1, os_label());
+        assert_eq!(peer_name_os(&mk("old-pc", "p2p")),
+                   ("old-pc".into(), "未知系统".into()));
+        // a bracketed name that is not an OS tag stays untouched
+        assert_eq!(peer_name_os(&mk("pc [office]", "p2p")).0, "pc [office]");
     }
 }

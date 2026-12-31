@@ -4,6 +4,18 @@
   正文存 docs/releases/vX.Y.Z.md，流程见 docs/releasing.md。v0.5.5 已补齐
   （含未单独发 Release 的 v0.5.4 改进）。
 
+## v0.5.6 (2027-01-01) 设备页显示系统类型
+
+- 设备卡片虚拟 IP 后标系统类型：Windows / Linux / macOS /
+  Muse云端。EasyTier peer 列表无 OS 字段，系统类型编码进
+  组网主机名后缀「name [Windows]」广播，设备页解析显示、
+  名字本身不带后缀。自定义主机名同样加后缀；未设主机名时
+  取本机名（COMPUTERNAME/HOSTNAME//etc/hostname）再加后缀。
+- 旧版设备无后缀：本机按当前系统、PublicServer 标
+  Linux（公共节点）、muse-cloud 标 Muse云端，其余标
+  未知系统（升级后自动显示）。tools/client.py 云端主机名
+  改为 muse-cloud [Muse云端]。
+
 ## v0.5.5 (2027-01-01) 修 TUN 网卡残留 Failed to create adapter
 
 - 根源：停止组网只 kill 不 wait，easytier-core 进程与 wintun
