@@ -1,5 +1,21 @@
 # changelog
 
+## v0.3.1 (2027-01-01)
+- 换全量 easytier-core 试 TCP 打洞：mini 编译期裁掉 TCP 打洞
+  （配置开不了），云端 UDP 出站被拦（开关开了仍 EPERM，莫小妹
+  同样），UDP 打洞走不通，只能中继。用户决定搞全量试 TCP 打洞。
+- 内嵌官方 easytier-core v2.7.2 XZ 压缩：Win core.exe
+  23,733,760 -> xz 6,840,504，EasyMuse.exe 5,624,832 ->
+  10,486,272（约 10.5MB）；Linux core 7,913,460（UPX 包，xz
+  7,912,992 几乎不压缩），EasyMuse-linux-x86_64 12,772,504。
+  sha256: core.exe e0b4c1fd...（与 v0.2.0 记录一致），
+  core-linux f49cfa54...，wintun.dll e5da8447... 不变。
+- 释放文件名改 easytier-core.exe / easytier-core（旧 mini 文件
+  留在 .EasyMuse-bin 不影响）；sidecar 优先 core。TOML 不变，
+  TCP 打洞默认开。产品页更新 v0.3.1 并部署 easymuse.cn
+  downloads（SHA256SUMS 同步）。cargo test 3 过，Win PE32+ GUI
+  .rsrc 图标/版本 0.3.1 在。未真机验证 TCP 打洞直连。
+
 ## v0.2.2 (2027-01-01)
 - 修一直弹黑框：muse-sync 是 GUI 子系统 exe（无自有控制台），子进程
   ipconfig（每 3 秒重扫虚拟 IP，主因）/ net session / cmd /C /

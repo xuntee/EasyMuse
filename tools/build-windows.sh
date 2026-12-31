@@ -3,7 +3,7 @@
 # Needs: rustup target x86_64-pc-windows-gnu + llvm-mingw toolchain at
 # ~/workspace/tools/.toolchain/llvm-mingw-*/ (linker, llvm-rc for icon/
 # version resources, libunwind static so no libunwind.dll dependency).
-# Embedded easytier-mini must be packed first: python3 tools/pack-assets.py
+# Embedded easytier-core must be packed first: python3 tools/pack-assets.py
 set -e
 cd "$(dirname "$0")/.."
 TC=$(ls -d "$HOME"/workspace/tools/.toolchain/llvm-mingw-*/ | head -1)

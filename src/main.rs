@@ -83,16 +83,17 @@ type Sh = Arc<Mutex<Shared>>;
 // <exe_dir>/.EasyMuse-bin/ on first start. Source: official v2.7.2 release,
 // sha256 recorded in docs/changelog.md. Linux build keeps empty (sidecar path
 // still works for local testing).
-// Official easytier-mini v2.7.2 (core-only: TCP/UDP tunnels + TUN + UDP
-// hole punching + DHCP + AES-GCM; no web/quic/wireguard/kcp/fake-tcp/
-// magic-dns/socks5), embedded XZ-compressed (v0.2.2 slimming: full core
-// 23.7MB -> mini 5.6MB -> xz 2.0MB, EasyMuse.exe 27.6MB -> ~5.7MB).
+// Official easytier-core v2.7.2 FULL build (v0.3.1: back from mini to
+// try TCP hole punching -- mini compiles TCP punching out, and cloud UDP
+// is blocked, so UDP punching cannot work from Muse cloud). Embedded
+// XZ-compressed: core.exe 23.7MB -> xz 6.8MB, EasyMuse.exe ~10MB.
 // Regenerate with tools/pack-assets.py after replacing
-// assets/easytier-mini.exe / wintun.dll; raw lengths below must match.
+// assets/easytier-core.exe / easytier-core-linux / wintun.dll; raw
+// lengths below must match.
 #[cfg(windows)]
-const ET_CORE_XZ: &[u8] = include_bytes!("../assets/easytier-mini.exe.xz");
+const ET_CORE_XZ: &[u8] = include_bytes!("../assets/easytier-core.exe.xz");
 #[cfg(target_os = "linux")]
-const ET_CORE_XZ: &[u8] = include_bytes!("../assets/easytier-mini-linux.xz");
+const ET_CORE_XZ: &[u8] = include_bytes!("../assets/easytier-core-linux.xz");
 #[cfg(not(any(windows, target_os = "linux")))]
 const ET_CORE_XZ: &[u8] = &[];
 #[cfg(windows)]
@@ -100,9 +101,9 @@ const ET_WINTUN_XZ: &[u8] = include_bytes!("../assets/wintun.dll.xz");
 #[cfg(not(windows))]
 const ET_WINTUN_XZ: &[u8] = &[];
 #[cfg(windows)]
-const ET_CORE_RAW_LEN: u64 = 5566464;
+const ET_CORE_RAW_LEN: u64 = 23733760;
 #[cfg(not(windows))]
-const ET_CORE_RAW_LEN: u64 = 4920848;
+const ET_CORE_RAW_LEN: u64 = 7913460;
 const ET_WINTUN_RAW_LEN: u64 = 427552;
 const DEFAULT_PEER: &str = "tcp://public.easymuse.cn:11010";
 
@@ -491,28 +492,28 @@ fn start_proxies(sh: &Sh) {
 
 fn easytier_exe(shared: &Shared) -> PathBuf {
     #[cfg(windows)]
-    { let mini = shared.exe_dir.join("easytier-mini.exe");
-      if mini.exists() { mini } else { shared.exe_dir.join("easytier-core.exe") } }
+    { let core = shared.exe_dir.join("easytier-core.exe");
+      if core.exists() { core } else { shared.exe_dir.join("easytier-mini.exe") } }
     #[cfg(not(windows))]
-    { let mini = shared.exe_dir.join("easytier-mini");
-      if mini.exists() { mini } else { shared.exe_dir.join("easytier-core") } }
+    { let core = shared.exe_dir.join("easytier-core");
+      if core.exists() { core } else { shared.exe_dir.join("easytier-mini") } }
 }
 
-/// Release embedded easytier-mini + wintun.dll to .EasyMuse-bin/ (rewrite
+/// Release embedded easytier-core (full, TCP hole punching) + wintun.dll to .EasyMuse-bin/ (rewrite
 /// only when size differs). Returns the exe path to run.
 fn ensure_easytier(shared: &Shared) -> Result<PathBuf, String> {
     if ET_CORE_XZ.is_empty() {
         let exe = easytier_exe(shared);
         if exe.exists() { return Ok(exe); }
-        return Err("embedded EasyTier not in this build and no easytier-mini.exe/easytier-core.exe beside EasyMuse.exe".into());
+        return Err("embedded EasyTier not in this build and no easytier-core.exe beside EasyMuse.exe".into());
     }
     let dir = shared.exe_dir.join(".EasyMuse-bin");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     #[cfg(windows)]
-    let files: &[(&str, &[u8], u64)] = &[("easytier-mini.exe", ET_CORE_XZ, ET_CORE_RAW_LEN),
+    let files: &[(&str, &[u8], u64)] = &[("easytier-core.exe", ET_CORE_XZ, ET_CORE_RAW_LEN),
                                 ("wintun.dll", ET_WINTUN_XZ, ET_WINTUN_RAW_LEN)];
     #[cfg(not(windows))]
-    let files: &[(&str, &[u8], u64)] = &[("easytier-mini", ET_CORE_XZ, ET_CORE_RAW_LEN)];
+    let files: &[(&str, &[u8], u64)] = &[("easytier-core", ET_CORE_XZ, ET_CORE_RAW_LEN)];
     for (name, xz, raw_len) in files.iter().copied() {
         let path = dir.join(name);
         let stale = std::fs::metadata(&path).map(|m| m.len() != raw_len).unwrap_or(true);
@@ -528,9 +529,9 @@ fn ensure_easytier(shared: &Shared) -> Result<PathBuf, String> {
             std::fs::rename(&tmp, &path).map_err(|e| format!("release {name}: {e}"))?;
         }
     }
-    #[cfg(windows)] { Ok(dir.join("easytier-mini.exe")) }
+    #[cfg(windows)] { Ok(dir.join("easytier-core.exe")) }
     #[cfg(not(windows))]
-    { let p = dir.join("easytier-mini");
+    { let p = dir.join("easytier-core");
       #[cfg(unix)] { use std::os::unix::fs::PermissionsExt;
         let _ = std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)); }
       Ok(p) }
@@ -573,7 +574,7 @@ fn pairing_code(shared: &Shared) -> String {
     });
     format!("EasyMuse://pair/{}", b64url_encode(v.to_string().as_bytes()))
 }
-/// TOML config for easytier-mini (full core accepts the same file).
+/// TOML config for easytier-core (full; TCP hole punching on by default).
 fn easytier_toml(et: &EasyTierCfg) -> String {
     let peers: Vec<&str> = et.peers.split(',').map(|x| x.trim()).filter(|x| !x.is_empty()).collect();
     let peers: Vec<&str> = if peers.is_empty() { vec![DEFAULT_PEER] } else { peers };
@@ -604,7 +605,7 @@ fn start_easytier(sh: &Sh) -> Result<(), String> {
     if et.network_name.trim().is_empty() || et.secret.trim().is_empty() {
         return Err("network name / secret required".into());
     }
-    // easytier-mini takes only --config <TOML>. The file holds the network
+    // easytier-core takes --config <TOML> (same file mini used). The file holds the network
     // secret; it lives in .EasyMuse-bin/, same trust as EasyMuse.json.
     let toml = easytier_toml(&et);
     let cfg_path = exe.parent().unwrap_or(&s.exe_dir).join("EasyMuse-et.toml");
@@ -1092,7 +1093,7 @@ mod tests {
 
     #[test]
     fn xz_roundtrip() {
-        let raw = b"EasyMuse easytier-mini payload".repeat(100);
+        let raw = b"EasyMuse easytier-core payload".repeat(100);
         let mut packed = Vec::new();
         lzma_rs::xz_compress(&mut std::io::Cursor::new(&raw), &mut packed).unwrap();
         let mut out = Vec::new();

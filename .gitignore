@@ -10,3 +10,4 @@ dist/
 site/downloads/
 assets/easytier-mini-linux
 assets/*.xz
+assets/easytier-core-linux

@@ -42,10 +42,11 @@ GUI 里改的都会存这里。
 
 ## EasyTier 集成方式说明
 
-v0.2.2 起内嵌官方 core-only 精简版 `easytier-mini`（v2.7.2，只保留 TCP/UDP
-组网 + TUN + UDP 打洞 + DHCP + AES-GCM，裁掉 web/quic/wireguard/kcp/
-fake-tcp/魔法 DNS 等）+ `wintun.dll`，XZ 压缩嵌入 EasyMuse.exe
-（单文件约 5.6MB），启动组网时解压释放到 `.EasyMuse-bin/` 并生成
-TOML 配置拉起。assets/ 二进制不入 git，重编前从官方 easytier-mini
-release 放回 assets/ 并跑 `tools/pack-assets.py`，交叉编译用
-`tools/build-windows.sh`。
+v0.3.1 起内嵌官方全量 `easytier-core`（v2.7.2，支持 TCP 打洞；mini
+编译期裁掉 TCP 打洞，云端 UDP 又被拦，UDP 打洞走不通，故换回全量
+试 TCP 打洞直连）+ `wintun.dll`，XZ 压缩嵌入单文件
+（Windows 约 10.5MB，Linux 约 12.8MB），启动组网时解压释放到
+`.EasyMuse-bin/` 并生成 TOML 配置拉起。assets/ 二进制不入 git，
+重编前从官方 EasyTier release 放回 assets/（easytier-core.exe /
+easytier-core-linux / wintun.dll）并跑 `tools/pack-assets.py`，
+交叉编译用 `tools/build-windows.sh`。
