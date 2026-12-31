@@ -1,5 +1,9 @@
 # changelog
 
+- 发布规矩（2027-01-01 用户定）：GitHub Release 每版必须写中英文改进说明，
+  正文存 docs/releases/vX.Y.Z.md，流程见 docs/releasing.md。v0.5.5 已补齐
+  （含未单独发 Release 的 v0.5.4 改进）。
+
 ## v0.5.5 (2027-01-01) 修 TUN 网卡残留 Failed to create adapter
 
 - 根源：停止组网只 kill 不 wait，easytier-core 进程与 wintun
