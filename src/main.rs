@@ -4,6 +4,8 @@
 // which can be remembered as a rule and deleted later.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod control;
+
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::io::Read;
@@ -16,13 +18,14 @@ use std::time::{Duration, Instant};
 
 #[derive(Clone, Serialize, Deserialize)]
 struct TokenEntry { name: String, token: String,
-    // read | write | exec ; legacy tokens (no field) keep full access,
+    // read | write | exec | control ; legacy tokens (no field) keep
+    // exec (not control: screenshot/input is never granted implicitly),
     // every newly created token defaults to read-only.
     #[serde(default = "default_scope")] scope: String }
 fn default_scope() -> String { "exec".into() }
-fn scope_rank(scope: &str) -> u8 { match scope { "read" => 1, "write" => 2, _ => 3 } }
+fn scope_rank(scope: &str) -> u8 { match scope { "read" => 1, "write" => 2, "control" => 4, _ => 3 } }
 fn scope_label(scope: &str) -> &'static str {
-    match scope { "read" => "只读", "write" => "读写", _ => "执行(完全控制)" } }
+    match scope { "read" => "只读", "write" => "读写", "control" => "电脑控制(截屏+键鼠)", _ => "执行(完全控制)" } }
 #[derive(Clone, Serialize, Deserialize)]
 struct Rule { prefix: String, op: String } // op: read|write|exec|any
 #[derive(Clone, Serialize, Deserialize)]
@@ -358,12 +361,14 @@ fn handle(sh: &Sh, mut req: tiny_http::Request) {
         ("GET", "/list") | ("GET", "/read") => 1,
         ("PUT", "/write") | ("POST", "/write") => 2,
         ("POST", "/exec") => 3,
+        ("GET", "/screen") | ("GET", "/screenshot")
+        | ("POST", "/mouse") | ("POST", "/keyboard") => 4,
         _ => 1,
     };
     if scope_rank(&scope) < need {
         return respond_json(req, 403, serde_json::json!({
             "error": "token scope insufficient", "scope": scope,
-            "hint": "在 EasyMuse 设置里给该 Token 提升权限"}));
+            "hint": "在 EasyMuse 设置里给该 Token 提升权限（截屏/键鼠需最高档「电脑控制」）"}));
     }
     match (method.as_str(), path_only.as_str()) {
         ("GET", "/list") => {
@@ -473,6 +478,66 @@ fn handle(sh: &Sh, mut req: tiny_http::Request) {
                         "stdout": cap(&out.stdout), "stderr": cap(&out.stderr) }))
                 }
                 Err(e) => respond_json(req, 500, serde_json::json!({"error": e.to_string()})),
+            }
+        }
+        ("GET", "/screen") => {
+            match control::screen_info() {
+                Ok(info) => respond_json(req, 200, info.json()),
+                Err(e) => respond_json(req, 501, serde_json::json!({"error": e})),
+            }
+        }
+        ("GET", "/screenshot") => {
+            let max_width = query(&url, "max_width").parse::<u32>().ok();
+            match control::screenshot_png(max_width) {
+                Ok((png, info, iw, ih)) => {
+                    sh.lock().unwrap().log(format!(
+                        "SCREENSHOT {}x{} -> {}x{} ({} bytes)",
+                        info.width, info.height, iw, ih, png.len()));
+                    let hdr = |k: &str, v: String| {
+                        tiny_http::Header::from_bytes(k.as_bytes(), v.as_bytes()).unwrap()
+                    };
+                    let resp = tiny_http::Response::from_data(png)
+                        .with_header(hdr("Content-Type", "image/png".into()))
+                        .with_header(hdr("X-Screen-X", info.x.to_string()))
+                        .with_header(hdr("X-Screen-Y", info.y.to_string()))
+                        .with_header(hdr("X-Screen-Width", info.width.to_string()))
+                        .with_header(hdr("X-Screen-Height", info.height.to_string()))
+                        .with_header(hdr("X-Image-Width", iw.to_string()))
+                        .with_header(hdr("X-Image-Height", ih.to_string()))
+                        .with_header(hdr("X-Cursor-X", info.cursor_x.to_string()))
+                        .with_header(hdr("X-Cursor-Y", info.cursor_y.to_string()));
+                    let _ = req.respond(resp);
+                }
+                Err(e) => respond_json(req, 501, serde_json::json!({"error": e})),
+            }
+        }
+        ("POST", "/mouse") | ("POST", "/keyboard") => {
+            let mut body = String::new();
+            let _ = req.as_reader().take(1024 * 1024).read_to_string(&mut body);
+            let v: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
+            // Audit log: action + coordinates/keys, never typed text.
+            let desc = if path_only == "/mouse" {
+                format!("MOUSE {} ({},{})", v["action"].as_str().unwrap_or("click"),
+                        v["x"].as_i64().unwrap_or(-1), v["y"].as_i64().unwrap_or(-1))
+            } else if v["action"].as_str() == Some("type") {
+                format!("KEYBOARD type {} chars",
+                        v["text"].as_str().map(|t| t.chars().count()).unwrap_or(0))
+            } else {
+                format!("KEYBOARD {} {}", v["action"].as_str().unwrap_or("key"),
+                        v["keys"].to_string())
+            };
+            sh.lock().unwrap().log(desc);
+            let r = if path_only == "/mouse" {
+                control::mouse(&v)
+            } else {
+                control::keyboard(&v)
+            };
+            match r {
+                Ok(out) => respond_json(req, 200, out),
+                Err(e) => {
+                    let code = if e.contains("Windows-only") { 501 } else { 400 };
+                    respond_json(req, code, serde_json::json!({"error": e}));
+                }
             }
         }
         _ => respond_json(req, 404, serde_json::json!({"error": "not found"})),
@@ -2147,7 +2212,7 @@ impl eframe::App for App {
                         setting_row(ui, name, masked, |ui| {
                             if ui.button("删除").clicked() { del = Some(i); }
                             if ui.button("切换权限").on_hover_text(
-                                "只读 → 读写 → 执行(等于完全控制本机)").clicked() {
+                                "只读 → 读写 → 执行(等于完全控制本机) → 电脑控制(截屏+鼠标键盘)").clicked() {
                                 cycle = Some(i);
                             }
                         });
@@ -2158,6 +2223,7 @@ impl eframe::App for App {
                             t.scope = match t.scope.as_str() {
                                 "read" => "write".into(),
                                 "write" => "exec".into(),
+                                "exec" => "control".into(),
                                 _ => "read".into(),
                             };
                         }

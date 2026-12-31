@@ -597,11 +597,12 @@ checksum = "d8b14ccef22fc6f5a8f4d7d768562a182c04ce9a3b3157b91390b52ddfdf1a76"
 
 [[package]]
 name = "easymuse"
-version = "0.5.7"
+version = "0.5.8"
 dependencies = [
  "eframe",
  "egui",
  "lzma-rs",
+ "png 0.17.16",
  "rand",
  "serde",
  "serde_json",

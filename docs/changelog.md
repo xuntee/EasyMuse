@@ -4,6 +4,26 @@
   正文存 docs/releases/vX.Y.Z.md，流程见 docs/releasing.md。v0.5.5 已补齐
   （含未单独发 Release 的 v0.5.4 改进）。
 
+## v0.5.8 (2027-01-01) 电脑控制：截屏 + 鼠标键盘
+
+- 新增最高档 Token 权限「电脑控制」(scope=control, rank 4)：
+  GET /screen、GET /screenshot?max_width=（PNG，X-Screen-*
+  响应头给虚拟屏范围/光标位置）、POST /mouse
+  （move/click/double_click/drag/scroll/down/up，左右中键）、
+  POST /keyboard（type Unicode 文本含中文、hotkey 组合键）。
+  设置页「切换权限」循环只读→读写→执行→电脑控制。
+- 安全：新建/配对码 Token 默认只读不变；旧执行档不自动获得
+  截屏/键鼠（legacy 无 scope 字段仍为 exec）；无 Token 401、
+  权限不足 403；操作记日志，打字只记字数不记内容；坐标越界
+  拒绝；组合键先全校验再按下，防修饰键卡住。
+- Windows 原生实现（src/control.rs，GDI BitBlt+CAPTUREBLT
+  截屏、SendInput 键鼠、线程级 Per-Monitor-V2 DPI 保证截屏
+  像素与鼠标坐标一致；png crate 编码）。Linux 返回 501。
+- tools/client.py 新增 screen/screenshot/click/move/
+  double_click/scroll/type/key 命令。cargo test 10 过；
+  权限门控本地实测（401/403/放行）；Win/Linux 编译成功。
+  未真机验证：截屏内容、点击落点、中文输入需用户升级后确认。
+
 ## v0.5.7 (2027-01-01) 更新下载显示百分比
 
 - 自动更新下载时实时显示百分比 + 已下载/总大小（主页进度条，

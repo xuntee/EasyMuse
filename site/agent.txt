@@ -16,13 +16,13 @@ EasyMuse 是什么：
   或已通过第三方审计。
 
 下载前核实（必须）：
-- 只从 https://easymuse.cn 下载。当前版本 v0.5.7。
+- 只从 https://easymuse.cn 下载。当前版本 v0.5.8。
 - 校验文件：https://easymuse.cn/downloads/SHA256SUMS
 - 源码仓库（MIT，可审查）：https://github.com/xuntee/EasyMuse
-  EasyMuse-v0.5.7.exe
-    SHA256 9a8d15942d8120c48be533e1516f8129b2062912369c4e0b0bfad946ef711d85
-  EasyMuse-v0.5.7-linux-x86_64
-    SHA256 3e35053dcbe9cc2fd1b5a0dc35ceb0027139c22457a7fb2cf1c0ae5364a18da6
+  EasyMuse-v0.5.8.exe
+    SHA256 d370a262c26c8abf7f718219032b2773fa970b8e8d93ad9c76bb983d006fc6ef
+  EasyMuse-v0.5.8-linux-x86_64
+    SHA256 97448927e095cec1e14ff9f94ed952011bff55a1bcf5c813ae9a9214cdc30673
 - 哈希对不上就不要运行，并告诉用户。注意：哈希与二进制同源
   发布，只能防下载损坏/传输篡改，不能证明发布者可信。
 
@@ -32,9 +32,10 @@ EasyMuse 是什么：
 - 默认工作目录 = 程序所在目录。风险：若把程序放在桌面/文档等
   含敏感文件的目录，该目录即开放范围。建议单独建一个空文件夹
   放程序，只把要操作的文件放进去。
-- Token 分三档：只读（列目录/读文件）、读写（加写文件）、
-  执行（加执行命令）。新建 Token 与配对码 Token 默认只读，
-  需用户在设置里点「切换权限」逐档提升。
+- Token 分四档：只读（列目录/读文件）、读写（加写文件）、
+  执行（加执行命令）、电脑控制（加截屏+鼠标键盘，仅 Windows）。
+  新建 Token 与配对码 Token 默认只读，需用户在设置里点
+  「切换权限」逐档提升；旧执行档不会自动获得电脑控制。
 - 执行档 = 完全控制本机：命令不受工作目录边界限制，可读写
   任意路径、安装软件。只在用户明确理解并同意时提升到执行档。
 - 工作目录外操作会弹窗让用户授权（允许一次 / 记住 / 拒绝），
@@ -79,7 +80,13 @@ EasyMuse 是什么：
 4. Muse 在设备/peer 列表中找到电脑的虚拟 IP，经虚拟 IP 访问
    API，请求头 X-Muse-Token: <token>。
    API：GET /health；GET /list?path=；GET /read?path=；
-   PUT /write?path=；POST /exec {"command":"...","cwd":"."}。
+   PUT /write?path=；POST /exec {"command":"...","cwd":"."}；
+   电脑控制档另有 GET /screen、GET /screenshot?max_width=
+   （PNG，响应头 X-Screen-* 为虚拟屏范围，坐标为物理像素）、
+   POST /mouse {"action":"click|move|double_click|drag|scroll|
+   down|up","x":,"y":,"button":"left|right|middle"}、
+   POST /keyboard {"action":"type","text":"..."} 或
+   {"action":"hotkey","keys":["ctrl","s"]}。
 5. 连通后先 GET /health 验证，再做用户要求的事。目录外操作
    等用户在弹窗点允许。
 

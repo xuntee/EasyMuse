@@ -6,7 +6,7 @@
 
 ## 中文
 
-EasyMuse 是一个 Rust 编写的单文件小工具：任务栏托盘 + 简洁窗口，让你的 Muse 通过虚拟网络安全地访问本机文件、执行命令，并转发只支持本地访问的服务（如 MCP），不用反复复制文件。
+EasyMuse 是一个 Rust 编写的单文件小工具：任务栏托盘 + 简洁窗口，让你的 Muse 通过虚拟网络安全地访问本机文件、执行命令、截屏并操作鼠标键盘（电脑控制档，Windows），并转发只支持本地访问的服务（如 MCP），不用反复复制文件。
 
 ### 快速开始
 
@@ -18,7 +18,7 @@ EasyMuse 是一个 Rust 编写的单文件小工具：任务栏托盘 + 简洁�
 
 ### 权限模型
 
-- Token 分三档：只读 / 读写 / 执行。新建与配对码 Token 默认只读，在设置页逐档提升；执行档等于完全控制本机，请谨慎授予。
+- Token 分四档：只读 / 读写 / 执行 / 电脑控制。新建与配对码 Token 默认只读，在设置页逐档提升；执行档等于完全控制本机，电脑控制档另加截屏与鼠标键盘（仅 Windows），旧执行档不会自动获得，请谨慎授予。
 - 工作目录内按 Token 权限放行；目录外操作弹窗授权（允许一次 / 允许并记住 / 拒绝），记住的规则可删除。
 - 路径经 canonicalize 判界，符号链接逃逸会被拒绝。
 - API 只监听虚拟网卡 IP 与 `127.0.0.1`，不绑 `0.0.0.0`；每个请求必须带 Token，未鉴权 `/health` 只返回 `{"ok":true}`。
@@ -39,6 +39,7 @@ EasyMuse 是一个 Rust 编写的单文件小工具：任务栏托盘 + 简洁�
 - `GET /health`
 - `GET /list?path=`、`GET /read?path=`、`PUT /write?path=`
 - `POST /exec`，JSON `{command, cwd, timeout_secs}`
+- 电脑控制档（Windows）：`GET /screen`、`GET /screenshot?max_width=`（PNG，`X-Screen-*` 响应头给虚拟屏范围）、`POST /mouse`（click/move/double_click/drag/scroll/down/up）、`POST /keyboard`（type 文本 / hotkey 组合键）；坐标为虚拟屏物理像素
 
 ### 构建
 
@@ -58,7 +59,7 @@ EasyMuse is a small single-file Rust tool — system tray plus a clean window �
 
 ### Permission model
 
-- Tokens have three scopes: read-only / read-write / execute. New and pairing-code tokens default to read-only and are promoted step by step in Settings; the execute scope means full control of the machine — grant it carefully.
+- Tokens have four scopes: read-only / read-write / execute / computer control. New and pairing-code tokens default to read-only and are promoted step by step in Settings; execute means full control of the machine, and computer control additionally allows screenshots and mouse/keyboard input (Windows only) — existing execute tokens are not upgraded automatically. Grant carefully.
 - Inside the working directory, access follows the token scope. Outside it, a dialog asks for approval (allow once / allow and remember / deny); remembered rules can be removed.
 - Paths are canonicalized before boundary checks, so symlink escapes are rejected.
 - The API listens only on virtual-NIC IPs and `127.0.0.1`, never `0.0.0.0`. Every request needs a token; unauthenticated `/health` returns only `{"ok":true}`.
@@ -79,6 +80,7 @@ Config lives in `%APPDATA%\EasyMuse` on Windows or `~/.config/easymuse` on Linux
 - `GET /health`
 - `GET /list?path=`, `GET /read?path=`, `PUT /write?path=`
 - `POST /exec` with JSON `{command, cwd, timeout_secs}`
+- Computer-control scope (Windows): `GET /screen`, `GET /screenshot?max_width=` (PNG, `X-Screen-*` headers give the virtual-screen bounds), `POST /mouse` (click/move/double_click/drag/scroll/down/up), `POST /keyboard` (type text / hotkey); coordinates are physical pixels over the virtual screen
 
 ### Building
 

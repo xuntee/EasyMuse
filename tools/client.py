@@ -7,6 +7,13 @@ Usage:
   ... read <remote> [local]
   ... write <local> <remote>
   ... exec "<command>" [cwd]
+  ... screen                          # virtual screen bounds + cursor
+  ... screenshot [local.png] [max_width]
+  ... click <x> <y> [left|right|middle]   (also: move, double_click, scroll <dy>)
+  ... type "<text>"                   # unicode typing, \n = Enter
+  ... key ctrl+shift+s                # hotkey; single name = one key
+Screenshot/mouse/keyboard need the token promoted to the top
+"control" scope in EasyMuse Settings (Windows only).
 Host is the PC's Tailscale (100.x) or EasyTier (10.144.144.x) IP.
 
 Pairing (preferred flow: Muse creates the network, PC joins):
@@ -25,7 +32,9 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--host", default=os.environ.get("MUSE_SYNC_HOST", "127.0.0.1"))
     ap.add_argument("--port", type=int, default=27185)
-    ap.add_argument("cmd", choices=["health", "list", "read", "write", "exec", "create", "pair", "join"])
+    ap.add_argument("cmd", choices=["health", "list", "read", "write", "exec", "create", "pair", "join",
+                      "screen", "screenshot", "click", "move", "double_click",
+                      "scroll", "type", "key"])
     ap.add_argument("args", nargs="*")
     a = ap.parse_args()
     if a.cmd in ("create", "pair", "join"):
@@ -92,6 +101,26 @@ def main():
     elif a.cmd == "write":
         data = open(a.args[0], "rb").read()
         print(req("PUT", f"/write?path={urllib.parse.quote(a.args[1])}", data).decode())
+    elif a.cmd == "screen":
+        print(req("GET", "/screen").decode())
+    elif a.cmd == "screenshot":
+        local = a.args[0] if a.args else "screenshot.png"
+        q = f"?max_width={a.args[1]}" if len(a.args) > 1 else ""
+        data = req("GET", "/screenshot" + q)
+        open(local, "wb").write(data); print(f"{len(data)} bytes -> {local}")
+    elif a.cmd in ("click", "move", "double_click"):
+        body = {"action": a.cmd, "x": int(a.args[0]), "y": int(a.args[1]),
+                "button": a.args[2] if len(a.args) > 2 else "left"}
+        print(req("POST", "/mouse", json.dumps(body).encode()).decode())
+    elif a.cmd == "scroll":
+        body = {"action": "scroll", "delta_y": int(a.args[0])}
+        print(req("POST", "/mouse", json.dumps(body).encode()).decode())
+    elif a.cmd == "type":
+        body = {"action": "type", "text": a.args[0]}
+        print(req("POST", "/keyboard", json.dumps(body).encode()).decode())
+    elif a.cmd == "key":
+        body = {"action": "hotkey", "keys": a.args[0].split("+")}
+        print(req("POST", "/keyboard", json.dumps(body).encode()).decode())
     elif a.cmd == "exec":
         body = json.dumps({"command": a.args[0],
                            "cwd": a.args[1] if len(a.args) > 1 else "."}).encode()

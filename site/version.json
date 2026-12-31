@@ -1,13 +1,13 @@
 {
-  "version": "0.5.7",
+  "version": "0.5.8",
   "windows": {
-    "url": "https://easymuse.cn/downloads/EasyMuse-v0.5.7.exe",
-    "sha256": "9a8d15942d8120c48be533e1516f8129b2062912369c4e0b0bfad946ef711d85",
-    "size": 12622336
+    "url": "https://easymuse.cn/downloads/EasyMuse-v0.5.8.exe",
+    "sha256": "d370a262c26c8abf7f718219032b2773fa970b8e8d93ad9c76bb983d006fc6ef",
+    "size": 12658176
   },
   "linux": {
-    "url": "https://easymuse.cn/downloads/EasyMuse-v0.5.7-linux-x86_64",
-    "sha256": "3e35053dcbe9cc2fd1b5a0dc35ceb0027139c22457a7fb2cf1c0ae5364a18da6",
-    "size": 15304256
+    "url": "https://easymuse.cn/downloads/EasyMuse-v0.5.8-linux-x86_64",
+    "sha256": "97448927e095cec1e14ff9f94ed952011bff55a1bcf5c813ae9a9214cdc30673",
+    "size": 15307760
   }
 }
