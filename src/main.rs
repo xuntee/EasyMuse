@@ -72,6 +72,8 @@ struct Shared {
     log: Vec<String>,
     bind_ips: Vec<IpAddr>,
     et_child: Option<Child>,
+    et_starting: bool, // start in progress (cleanup/wait), blocks re-entry
+    et_retries: u32,   // auto-retries after "Failed to create adapter"
     et_started_at: Option<Instant>,
     et_error: String,
     headless: bool,
@@ -723,14 +725,30 @@ enum UpdateState {
 type Upd = Arc<Mutex<UpdateState>>;
 
 fn version_newer(remote: &str, local: &str) -> bool {
-    let parse = |v: &str| v.trim().trim_start_matches('v').split('.')
-        .map(|x| x.parse::<u64>().unwrap_or(0)).collect::<Vec<_>>();
-    let (r, l) = (parse(remote), parse(local));
+    // Normalize: optional v prefix, ignore -suffix/+build metadata.
+    // Invalid/empty remote is never "newer" (prevents re-download
+    // loops on a malformed manifest).
+    let parse = |v: &str| -> Option<Vec<u64>> {
+        let v = v.trim().trim_start_matches(['v', 'V']);
+        let v = v.split(['-', '+']).next().unwrap_or("");
+        if v.is_empty() { return None; }
+        v.split('.').map(|x| x.parse::<u64>().ok()).collect()
+    };
+    let (Some(r), Some(l)) = (parse(remote), parse(local)) else { return false };
     for i in 0..r.len().max(l.len()) {
         let (a, b) = (*r.get(i).unwrap_or(&0), *l.get(i).unwrap_or(&0));
         if a != b { return a > b; }
     }
     false
+}
+
+/// Already-downloaded update file still good? Size + SHA256 must
+/// both match the manifest; then re-downloading is pointless
+/// (user clicked 稍后 / restarted app / checked again).
+fn update_file_verified(path: &Path, size: u64, sha256: &str) -> bool {
+    let Ok(data) = std::fs::read(path) else { return false };
+    if size > 0 && data.len() as u64 != size { return false; }
+    sha256.is_empty() || sha256_hex(&data) == sha256
 }
 
 fn curl_text(url: &str) -> Result<String, String> {
@@ -747,11 +765,16 @@ fn curl_text(url: &str) -> Result<String, String> {
 /// Check manifest; if newer, download + verify automatically, then park
 /// in Ready for the GUI confirm dialog. Runs on a background thread.
 fn check_update(sh: &Sh, upd: &Upd) {
-    {
+    let prev_ready = {
         let mut u = upd.lock().unwrap();
         if matches!(*u, UpdateState::Checking | UpdateState::Downloading(_)) { return; }
+        let prev = match &*u {
+            UpdateState::Ready(info, path) => Some((info.clone(), path.clone())),
+            _ => None,
+        };
         *u = UpdateState::Checking;
-    }
+        prev
+    };
     let fail = |upd: &Upd, sh: &Sh, msg: String| {
         sh.lock().unwrap().log(format!("update check failed: {msg}"));
         *upd.lock().unwrap() = UpdateState::Error(msg);
@@ -766,6 +789,24 @@ fn check_update(sh: &Sh, upd: &Upd) {
     };
     let version = v["version"].as_str().unwrap_or("").to_string();
     if !version_newer(&version, env!("CARGO_PKG_VERSION")) {
+        // Drop stale downloads of this/older versions so they are
+        // never re-offered or re-downloaded after a manual upgrade.
+        let dir = sh.lock().unwrap().cfg_dir.join("updates");
+        if let Ok(rd) = std::fs::read_dir(&dir) {
+            for e in rd.flatten() {
+                let name = e.file_name().to_string_lossy().to_string();
+                if let Some(v) = name.strip_prefix("EasyMuse-v")
+                    .and_then(|r| r.split(['.', '-']).next())
+                    .map(|_| name.trim_start_matches("EasyMuse-v")
+                         .split("-linux").next().unwrap_or("")
+                         .trim_end_matches(".exe").trim_end_matches(".part")
+                         .to_string()) {
+                    if !version_newer(&v, env!("CARGO_PKG_VERSION")) {
+                        let _ = std::fs::remove_file(e.path());
+                    }
+                }
+            }
+        }
         sh.lock().unwrap().log(format!("update: already latest v{}", env!("CARGO_PKG_VERSION")));
         *upd.lock().unwrap() = UpdateState::UpToDate;
         return;
@@ -778,8 +819,6 @@ fn check_update(sh: &Sh, upd: &Upd) {
         size: v[key]["size"].as_u64().unwrap_or(0),
     };
     if info.url.is_empty() { return fail(upd, sh, "manifest missing download url".into()); }
-    sh.lock().unwrap().log(format!("update: v{version} found, downloading {}", info.url));
-    *upd.lock().unwrap() = UpdateState::Downloading(version.clone());
     let dir = sh.lock().unwrap().cfg_dir.join("updates");
     if let Err(e) = std::fs::create_dir_all(&dir) {
         return fail(upd, sh, e.to_string());
@@ -788,6 +827,37 @@ fn check_update(sh: &Sh, upd: &Upd) {
                 else { format!("EasyMuse-v{version}-linux-x86_64") };
     let dest = dir.join(&fname);
     let tmp = dir.join(format!("{fname}.part"));
+    // Already downloaded + verified (this session Ready, previous
+    // run's dest, or a complete .part): skip the download entirely.
+    if let Some((pinfo, ppath)) = &prev_ready {
+        if !version_newer(&version, &pinfo.version)
+            && update_file_verified(ppath, pinfo.size, &pinfo.sha256) {
+            sh.lock().unwrap().log(format!(
+                "update: v{} already downloaded and verified, skip download", pinfo.version));
+            *upd.lock().unwrap() = UpdateState::Ready(pinfo.clone(), ppath.clone());
+            return;
+        }
+    }
+    for cand in [dest.clone(), tmp.clone()] {
+        if update_file_verified(&cand, info.size, &info.sha256) {
+            if cand == tmp {
+                let _ = std::fs::remove_file(&dest);
+                if std::fs::rename(&tmp, &dest).is_err() { continue; }
+            }
+            #[cfg(unix)]
+            { use std::os::unix::fs::PermissionsExt;
+              let _ = std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(0o755)); }
+            sh.lock().unwrap().log(format!(
+                "update: v{version} already downloaded and verified, skip download"));
+            *upd.lock().unwrap() = UpdateState::Ready(info, dest);
+            return;
+        }
+    }
+    // Corrupt/partial leftovers must not block a fresh download.
+    let _ = std::fs::remove_file(&dest);
+    let _ = std::fs::remove_file(&tmp);
+    sh.lock().unwrap().log(format!("update: v{version} found, downloading {}", info.url));
+    *upd.lock().unwrap() = UpdateState::Downloading(version.clone());
     let out = no_window(&mut Command::new("curl"))
         .args(["-fL", "--max-time", "600", "-o"])
         .arg(&tmp).arg(&info.url).output();
@@ -818,20 +888,65 @@ fn check_update(sh: &Sh, upd: &Upd) {
     *upd.lock().unwrap() = UpdateState::Ready(info, dest);
 }
 
+/// Where the previous build is parked during auto-update:
+/// %APPDATA%\EasyMuse\updates\EasyMuse.old (Linux ~/.config/easymuse/
+/// updates/), NOT the run directory -- users saw EasyMuse.old sitting
+/// next to the exe on their desktop.
+fn old_exe_backup(cfg_dir: &Path) -> PathBuf {
+    cfg_dir.join("updates").join("EasyMuse.old")
+}
+
+/// Delete .old leftovers: the APPDATA backup plus any run-directory
+/// remnants from older versions. Runs in a background thread with
+/// retries: at startup the previous process may still be exiting
+/// and holding its exe, so a single remove_file silently failed and
+/// the .old stayed forever.
+fn cleanup_old_exe(cfg_dir: PathBuf) {
+    std::thread::spawn(move || {
+        let mut targets = vec![old_exe_backup(&cfg_dir),
+                               cfg_dir.join("EasyMuse.old")];
+        if let Ok(cur) = std::env::current_exe() {
+            targets.push(cur.with_extension("old"));
+            if let Some(name) = cur.file_name() {
+                targets.push(cur.with_file_name(
+                    format!("{}.old", name.to_string_lossy())));
+            }
+        }
+        for _ in 0..30 {
+            targets.retain(|t| t.exists() && std::fs::remove_file(t).is_err());
+            if targets.is_empty() { return; }
+            std::thread::sleep(Duration::from_secs(1));
+        }
+    });
+}
+
 /// Replace current exe with the downloaded build and restart. Windows
-/// cannot overwrite a running exe, so rename self to .old first (cleaned
-/// up on next start), move new build in, spawn it, exit.
+/// cannot overwrite a running exe: back the old build up to
+/// %APPDATA%\EasyMuse\updates\EasyMuse.old, rename self aside
+/// (same-dir rename is the only way to free the path; the renamed
+/// file is deleted by the new process via cleanup_old_exe), move
+/// the new build in, spawn it, exit.
 fn apply_update(sh: &Sh, new_exe: &Path) -> Result<(), String> {
     let cur = std::env::current_exe().map_err(|e| e.to_string())?;
     stop_easytier(sh);
-    let old = cur.with_extension("old");
-    let _ = std::fs::remove_file(&old);
-    std::fs::rename(&cur, &old).map_err(|e| format!("rename current exe: {e}"))?;
+    let backup = old_exe_backup(&sh.lock().unwrap().cfg_dir);
+    if let Some(parent) = backup.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::remove_file(&backup);
+    let _ = std::fs::copy(&cur, &backup); // best-effort rollback copy
+    let aside = cur.with_file_name(format!(
+        "{}.old", cur.file_name().unwrap_or_default().to_string_lossy()));
+    let _ = std::fs::remove_file(&aside);
+    std::fs::rename(&cur, &aside).map_err(|e| format!("rename current exe: {e}"))?;
     if std::fs::rename(new_exe, &cur).is_err() {
-        // cross-volume: copy instead
-        if let Err(e) = std::fs::copy(new_exe, &cur) {
-            let _ = std::fs::rename(&old, &cur); // rollback
-            return Err(format!("install new exe: {e}"));
+        // cross-volume: copy instead, then drop the downloaded file
+        match std::fs::copy(new_exe, &cur) {
+            Ok(_) => { let _ = std::fs::remove_file(new_exe); }
+            Err(e) => {
+                let _ = std::fs::rename(&aside, &cur); // rollback
+                return Err(format!("install new exe: {e}"));
+            }
         }
     }
     sh.lock().unwrap().log("update: restarting into new version".into());
@@ -1000,22 +1115,117 @@ fn easytier_toml(et: &EasyTierCfg) -> String {
     // -> EM_<suffix>. Must live under [flags]: top-level dev_name is silently
     // dropped by easytier-core (verified: normalized config log shows it
     // only under [flags]; top-level gave tun dev="et_1" on Windows).
-    let suffix: String = et.network_name.trim().rsplit('-').next().unwrap_or("")
-        .chars().filter(|c| c.is_ascii_alphanumeric()).take(12).collect();
-    if !suffix.is_empty() {
-        toml += &format!("[flags]\ndev_name = {}\n", q(&format!("EM_{suffix}")));
+    if let Some(dev) = tun_dev_name(&et.network_name) {
+        toml += &format!("[flags]\ndev_name = {}\n", q(&dev));
     }
     toml
 }
 
-fn start_easytier(sh: &Sh) -> Result<(), String> {
-    let mut s = sh.lock().unwrap();
-    if s.et_child.is_some() { return Err("already running".into()); }
-    let exe = ensure_easytier(&s)?;
-    let et = s.cfg.easytier.clone();
-    if et.network_name.trim().is_empty() || et.secret.trim().is_empty() {
-        return Err("network name / secret required".into());
+/// TUN adapter name EM_<network suffix> (user spec).
+fn tun_dev_name(network_name: &str) -> Option<String> {
+    let suffix: String = network_name.trim().rsplit('-').next().unwrap_or("")
+        .chars().filter(|c| c.is_ascii_alphanumeric()).take(12).collect();
+    if suffix.is_empty() { None } else { Some(format!("EM_{suffix}")) }
+}
+
+/// Windows: does a network adapter with this name still exist?
+/// A residual EM_xxx from the previous core (killed but driver not
+/// yet released, or orphaned by a crashed EasyMuse) makes the next
+/// core fail with "Failed to create adapter".
+#[cfg(windows)]
+fn adapter_exists(name: &str) -> bool {
+    let out = no_window(&mut Command::new("netsh"))
+        .args(["interface", "show", "interface"]).output();
+    match out {
+        Ok(o) => String::from_utf8_lossy(&o.stdout).contains(name),
+        Err(_) => false,
     }
+}
+
+/// Windows: kill orphaned easytier-core processes that WE spawned
+/// (exe under our config bin dir) but lost track of -- e.g. EasyMuse
+/// crashed/was killed while core kept the TUN adapter. A user's own
+/// easytier-core elsewhere is left alone.
+#[cfg(windows)]
+fn kill_orphan_core(bin_dir: &Path, log: &mut Vec<String>) {
+    let out = no_window(&mut Command::new("powershell"))
+        .args(["-NoProfile", "-NonInteractive", "-Command",
+               "Get-Process easytier-core -ErrorAction SilentlyContinue |                 ForEach-Object { \"$($_.Id)|$($_.Path)\" }"])
+        .output();
+    let Ok(out) = out else { return };
+    let bin = bin_dir.to_string_lossy().to_lowercase();
+    for line in String::from_utf8_lossy(&out.stdout).lines() {
+        let Some((pid, path)) = line.trim().split_once('|') else { continue };
+        if path.trim().to_lowercase().starts_with(&bin) {
+            log.push(format!("killing orphan easytier-core pid {pid} ({})", path.trim()));
+            let _ = no_window(&mut Command::new("taskkill"))
+                .args(["/PID", pid.trim(), "/F"])
+                .stdout(Stdio::null()).stderr(Stdio::null()).status();
+        }
+    }
+}
+
+/// Before (re)starting core: clear orphan core + wait for the old
+/// TUN adapter to be released, otherwise core logs
+/// "Failed to create adapter" and runs without a virtual NIC.
+fn cleanup_stale_adapter(sh: &Sh, bin_dir: &Path, dev: Option<&str>) {
+    #[cfg(windows)]
+    {
+        let mut msgs = Vec::new();
+        kill_orphan_core(bin_dir, &mut msgs);
+        if !msgs.is_empty() {
+            let mut s = sh.lock().unwrap();
+            for m in msgs { s.log(m); }
+        }
+        if let Some(dev) = dev {
+            for i in 0..16 { // up to ~8s
+                if !adapter_exists(dev) {
+                    if i > 0 {
+                        sh.lock().unwrap()
+                            .log(format!("old adapter {dev} released"));
+                    }
+                    return;
+                }
+                if i == 0 {
+                    sh.lock().unwrap().log(format!(
+                        "adapter {dev} still present, waiting for release..."));
+                }
+                std::thread::sleep(Duration::from_millis(500));
+            }
+            sh.lock().unwrap().log(format!(
+                "WARN: adapter {dev} still present after 8s, starting anyway (auto-retry on failure)"));
+        }
+    }
+    #[cfg(not(windows))]
+    { let _ = (sh, bin_dir, dev); }
+}
+
+fn start_easytier(sh: &Sh) -> Result<(), String> {
+    start_easytier_inner(sh, false)
+}
+
+fn start_easytier_inner(sh: &Sh, is_retry: bool) -> Result<(), String> {
+    let (exe, et) = {
+        let mut s = sh.lock().unwrap();
+        if s.et_child.is_some() || s.et_starting {
+            return Err("already running".into());
+        }
+        let et = s.cfg.easytier.clone();
+        if et.network_name.trim().is_empty() || et.secret.trim().is_empty() {
+            return Err("network name / secret required".into());
+        }
+        let exe = ensure_easytier(&s)?;
+        s.et_starting = true;
+        if !is_retry { s.et_retries = 0; }
+        (exe, et)
+    };
+    // Clear residual adapter/orphan core before spawn (outside the
+    // lock: waiting must not freeze GUI/log threads).
+    let bin_dir = exe.parent().map(|p| p.to_path_buf()).unwrap_or_default();
+    cleanup_stale_adapter(sh, &bin_dir, tun_dev_name(&et.network_name).as_deref());
+    let mut s = sh.lock().unwrap();
+    s.et_starting = false;
+    if s.et_child.is_some() { return Err("already running".into()); }
     // Full easytier-core takes -c/--config-file <TOML> (mini took --config;
     // passing that to core fails: unexpected argument '--config'). The file
     // holds the network secret; it lives in .EasyMuse-bin/, same trust as
@@ -1047,12 +1257,16 @@ fn start_easytier(sh: &Sh) -> Result<(), String> {
                     for line in std::io::BufReader::new(pipe).lines().map_while(Result::ok) {
                         let low = line.to_ascii_lowercase();
                         let mut s = sh3.lock().unwrap();
+                        let adapter_fail = low.contains("failed to create adapter")
+                            || low.contains("create adapter") && low.contains("fail");
                         if !low.contains(" info ")
                             && (low.contains("error") || low.contains("failed")
                                 || low.contains("permission denied")) {
                             s.et_error = line.clone();
                         }
                         s.log(format!("[et] {line}"));
+                        drop(s);
+                        if adapter_fail { schedule_adapter_retry(&sh3); }
                     }
                 });
             }
@@ -1069,6 +1283,7 @@ fn start_easytier(sh: &Sh) -> Result<(), String> {
                         drop(s);
                         let mut s = sh4.lock().unwrap();
                         s.et_error.clear();
+                        s.et_retries = 0;
                         s.log("TUN virtual IP ready".into());
                         return;
                     }
@@ -1107,10 +1322,56 @@ fn start_easytier(sh: &Sh) -> Result<(), String> {
         Err(e) => { s.et_error = e.to_string(); Err(e.to_string()) }
     }
 }
-fn stop_easytier(sh: &Sh) {
-    let mut s = sh.lock().unwrap();
-    s.et_started_at = None;
-    if let Some(mut c) = s.et_child.take() { let _ = c.kill(); s.log("EasyTier stopped".into()); }
+fn stop_easytier(sh: &Sh) { stop_easytier_inner(sh, true); }
+
+/// Kill core AND wait for it to exit: kill() alone returns while the
+/// process (and its wintun adapter EM_xxx) is still tearing down, so
+/// an immediate restart hit "Failed to create adapter" on the
+/// residual adapter. Waiting outside the lock keeps GUI/log alive.
+fn stop_easytier_inner(sh: &Sh, reset_retries: bool) {
+    let child = {
+        let mut s = sh.lock().unwrap();
+        s.et_started_at = None;
+        if reset_retries { s.et_retries = 0; }
+        s.et_child.take()
+    };
+    if let Some(mut c) = child {
+        let _ = c.kill();
+        for _ in 0..50 { // up to ~5s for adapter release
+            match c.try_wait() {
+                Ok(Some(_)) => break,
+                Ok(None) => std::thread::sleep(Duration::from_millis(100)),
+                Err(_) => break,
+            }
+        }
+        let _ = c.wait();
+        sh.lock().unwrap().log("EasyTier stopped (adapter released)".into());
+    }
+}
+
+/// Core reported "Failed to create adapter" (residual EM_xxx not yet
+/// released): restart it with backoff, up to 3 times. Each attempt
+/// goes through cleanup_stale_adapter's wait first.
+fn schedule_adapter_retry(sh: &Sh) {
+    let attempt = {
+        let mut s = sh.lock().unwrap();
+        if s.et_child.is_none() || s.et_retries >= 3 { return; }
+        s.et_retries += 1;
+        s.et_retries
+    };
+    let sh2 = sh.clone();
+    std::thread::spawn(move || {
+        let wait = Duration::from_secs(2 * attempt as u64);
+        sh2.lock().unwrap().log(format!(
+            "adapter create failed, retry {attempt}/3 in {}s", wait.as_secs()));
+        std::thread::sleep(wait);
+        if sh2.lock().unwrap().et_child.is_none() { return; }
+        stop_easytier_inner(&sh2, false);
+        std::thread::sleep(Duration::from_millis(800));
+        if let Err(e) = start_easytier_inner(&sh2, true) {
+            sh2.lock().unwrap().log(format!("adapter retry start failed: {e}"));
+        }
+    });
 }
 
 
@@ -2189,10 +2450,9 @@ fn main() {
         let legacy = exe_dir.join("EasyMuse.json");
         if legacy.exists() { let _ = std::fs::copy(&legacy, &cfg_path); }
     }
-    // Clean up previous build left by auto-update restart.
-    if let Ok(cur) = std::env::current_exe() {
-        let _ = std::fs::remove_file(cur.with_extension("old"));
-    }
+    // Clean up previous build (.old in APPDATA + run-dir remnants),
+    // retrying while the old process exits.
+    cleanup_old_exe(cfg_dir.clone());
     let mut cfg: Config = std::fs::read_to_string(&cfg_path).ok()
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_default();
@@ -2207,7 +2467,8 @@ fn main() {
     }
     let shared = Arc::new(Mutex::new(Shared {
         cfg, cfg_path, cfg_dir, exe_dir, pending: vec![], next_id: 0, log: vec![],
-        bind_ips: bind_ips(), et_child: None, et_started_at: None, et_error: String::new(), headless,
+        bind_ips: bind_ips(), et_child: None, et_starting: false, et_retries: 0,
+        et_started_at: None, et_error: String::new(), headless,
     }));
     if shared.lock().unwrap().cfg.tokens.is_empty() && !headless {
         let tok = gen_token();
@@ -2349,6 +2610,11 @@ mod tests {
         assert!(version_newer("v1.0.0", "0.9.9"));
         assert!(!version_newer("0.4.5", "0.4.5"));
         assert!(!version_newer("0.4.4", "0.4.5"));
+        assert!(!version_newer("v0.5.5", "0.5.5")); // no re-download same version
+        assert!(!version_newer("0.5", "0.5.0"));
+        assert!(version_newer("0.5.10", "0.5.9"));
+        assert!(!version_newer("", "0.5.5"));
+        assert!(!version_newer("garbage", "0.5.5"));
     }
 
     #[test]

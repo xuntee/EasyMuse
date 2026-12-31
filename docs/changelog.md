@@ -1,5 +1,28 @@
 # changelog
 
+## v0.5.5 (2027-01-01) 修 TUN 网卡残留 Failed to create adapter
+
+- 根源：停止组网只 kill 不 wait，easytier-core 进程与 wintun
+  网卡 EM_xxx 还在释放中就重启，新 core 创建同名适配器失败
+  （日志 Failed to create adapter），组网无虚拟 IP；EasyMuse
+  异常退出时孤儿 core 也会占着网卡。
+- 停止改为 kill + 等待进程退出（锁外等待，不冻界面/日志）。
+- 启动前清理：杀掉配置 bin 目录下残留的孤儿 easytier-core
+  （用户自己的 easytier 不动），等旧 EM_xxx 适配器消失
+  （netsh 轮询，最多约 8 秒）再拉起 core；启动中防重入。
+- 仍报 Failed to create adapter 时自动重试最多 3 次
+  （2/4/6 秒退避，每次先停旧 core 并等网卡释放），
+  TUN 就绪后重试计数清零。
+- 更新重复下载修复：已下载且大小/SHA256 校验通过的更新包
+  （含上次运行留下的文件与完整的 .part）直接复用跳过下载，
+  点「稍后」/重启/重复检查不再重下；Ready 状态跨检查保留；
+  版本比较规范化（v 前缀、后缀、等长补零、非法版本不算新），
+  同版本绝不重复下载；已是最新时清理 updates/ 里旧版本包。
+- 更新 .old 不再落在运行目录：旧版备份改存
+  %APPDATA%\EasyMuse\updates\EasyMuse.old，启动后后台重试
+  清理（旧进程未退出时单次删除会失败、.old 永久残留），
+  运行目录里旧版本留下的 .old 一并清掉。
+
 ## v0.5.4 (2027-01-01) Muse 创建网络 + 单实例 + 托盘恢复修复
 
 - 流程反转：Muse 创建网络发配对码、PC 导入加入。配对码新增
