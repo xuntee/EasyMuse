@@ -9,34 +9,53 @@ Usage:
   ... exec "<command>" [cwd]
 Host is the PC's Tailscale (100.x) or EasyTier (10.144.144.x) IP.
 
-Pairing (one line code from EasyMuse GUI "一键开局"):
+Pairing (preferred flow: Muse creates the network, PC joins):
+  client.py create [--join]   # create network + token, save .pair.json,
+                               # print one-line code to send to the user;
+                               # user pastes it into EasyMuse home page
+                               # "加入网络（导入配对码）" on the PC.
+                               # --join also starts cloud EasyTier.
   client.py pair "EasyMuse://pair/<base64>"   # decode + save .pair.json (0600)
   client.py join "EasyMuse://pair/<base64>"   # pair + start cloud EasyTier
                                                # (no-tun + socks5 11080)
 """
-import argparse, base64, json, os, subprocess, sys, urllib.request, urllib.parse
+import argparse, base64, json, os, secrets, subprocess, sys, urllib.request, urllib.parse
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--host", default=os.environ.get("MUSE_SYNC_HOST", "127.0.0.1"))
     ap.add_argument("--port", type=int, default=27185)
-    ap.add_argument("cmd", choices=["health", "list", "read", "write", "exec", "pair", "join"])
+    ap.add_argument("cmd", choices=["health", "list", "read", "write", "exec", "create", "pair", "join"])
     ap.add_argument("args", nargs="*")
     a = ap.parse_args()
-    if a.cmd in ("pair", "join"):
-        code = a.args[0].strip()
-        raw = code.split("/pair/", 1)[-1]
-        raw += "=" * (-len(raw) % 4)
-        info = json.loads(base64.urlsafe_b64decode(raw))
-        assert info.get("app") == "EasyMuse", "not a EasyMuse pairing code"
+    if a.cmd in ("create", "pair", "join"):
         here = os.path.dirname(os.path.abspath(__file__))
         pair_path = os.path.join(here, ".pair.json")
+        if a.cmd == "create":
+            # Muse creates the network; the PC imports this code to join
+            # and adopts the token (read-only by default on the PC).
+            info = {"v": 1, "app": "EasyMuse", "role": "muse",
+                    "network_name": "muse-" + secrets.token_hex(6),
+                    "secret": secrets.token_hex(16),
+                    "peers": "tcp://public.easymuse.cn:11010",
+                    "token": secrets.token_hex(16), "port": 27185}
+            payload = base64.urlsafe_b64encode(
+                json.dumps(info).encode()).decode().rstrip("=")
+            print("Send this pairing code to the user; they paste it into "
+                  "EasyMuse home page 加入网络（导入配对码）:")
+            print(f"EasyMuse://pair/{payload}")
+        else:
+            code = a.args[0].strip()
+            raw = code.split("/pair/", 1)[-1]
+            raw += "=" * (-len(raw) % 4)
+            info = json.loads(base64.urlsafe_b64decode(raw))
+            assert info.get("app") == "EasyMuse", "not a EasyMuse pairing code"
         with open(pair_path, "w") as f:
             json.dump(info, f)
         os.chmod(pair_path, 0o600)
         print(f"paired: network={info['network_name']} peers={info['peers']} "
               f"port={info.get('port', 27185)} -> {pair_path}")
-        if a.cmd == "join":
+        if a.cmd == "join" or (a.cmd == "create" and "--join" in a.args):
             core = os.path.expanduser(
                 "~/workspace/tools/easytier/easytier-linux-x86_64/easytier-core")
             cmd = [core, "--network-name", info["network_name"],

@@ -835,7 +835,10 @@ fn apply_update(sh: &Sh, new_exe: &Path) -> Result<(), String> {
         }
     }
     sh.lock().unwrap().log("update: restarting into new version".into());
-    no_window(&mut Command::new(&cur)).spawn().map_err(|e| e.to_string())?;
+    // --after-update: the new process waits for this one to exit and
+    // release the single-instance lock instead of bouncing off it.
+    no_window(&mut Command::new(&cur).arg("--after-update"))
+        .spawn().map_err(|e| e.to_string())?;
     std::process::exit(0);
 }
 
@@ -926,11 +929,17 @@ fn b64url_decode(s: &str) -> Result<Vec<u8>, String> {
     }
     Ok(out)
 }
-struct ImportedPair { network_name: String, secret: String, peers: String }
+struct ImportedPair { network_name: String, secret: String, peers: String,
+                      token: String, role: String }
 /// Parse a pasted pairing code (tolerates surrounding text/whitespace,
-/// e.g. pasted from a chat message). Only network identity is imported:
-/// the token/port inside belong to the source machine's API, this
-/// machine keeps (or generates) its own token.
+/// e.g. pasted from a chat message). Two flows:
+/// - role="muse": Muse created the network and sent this code; the PC
+///   imports it to JOIN. The token inside is adopted (read-only) so
+///   Muse, already on the network, can call this PC's API right away
+///   -- no need to copy a code back.
+/// - role="pc" (or absent, old codes): another PC created the network;
+///   only network identity is imported, this machine keeps (or
+///   generates) its own token and its own code goes back to Muse.
 fn parse_pairing_code(input: &str) -> Result<ImportedPair, String> {
     let start = input.find("EasyMuse://pair/")
         .ok_or("没找到配对码，请粘贴完整的 EasyMuse://pair/... 一行")?;
@@ -949,14 +958,15 @@ fn parse_pairing_code(input: &str) -> Result<ImportedPair, String> {
     }
     let peers = get("peers");
     Ok(ImportedPair { network_name, secret,
-        peers: if peers.is_empty() { DEFAULT_PEER.to_string() } else { peers } })
+        peers: if peers.is_empty() { DEFAULT_PEER.to_string() } else { peers },
+        token: get("token"), role: get("role") })
 }
 fn pairing_code(shared: &Shared) -> String {
     let et = &shared.cfg.easytier;
     let peers = if et.peers.trim().is_empty() { DEFAULT_PEER.to_string() } else { et.peers.trim().to_string() };
     let token = shared.cfg.tokens.first().map(|t| t.token.clone()).unwrap_or_default();
     let v = serde_json::json!({
-        "v": 1, "app": "EasyMuse",
+        "v": 1, "app": "EasyMuse", "role": "pc",
         "network_name": et.network_name.trim(),
         "secret": et.secret.trim(),
         "peers": peers, "token": token, "port": shared.cfg.port,
@@ -1258,16 +1268,17 @@ impl App {
             self.pair_code = pairing_code(&s);
         }
         self.status = match start_easytier(&self.sh) {
-            Ok(_) => "组网中，复制配对码发给 Muse".into(),
+            Ok(_) => "已创建网络，组网中。复制配对码发给 Muse 加入".into(),
             Err(e) => format!("启动失败: {e}"),
         };
     }
 
-    /// Import a pairing code from another machine and join its network
-    /// (multi-PC same network). Switches network identity, keeps this
-    /// machine's own token (generates a read-only one if none), then
-    /// (re)starts EasyTier. The local pairing code is regenerated so
-    /// Muse can reach THIS machine too.
+    /// Import a pairing code and join that network. Main flow: Muse
+    /// creates the network and sends the code, this PC joins it and
+    /// adopts the code's token (read-only) so Muse can connect
+    /// directly. A code from another PC only brings the network
+    /// identity; this machine keeps its own token. Then (re)starts
+    /// EasyTier.
     fn import_pairing(&mut self) {
         let imported = match parse_pairing_code(&self.import_code) {
             Ok(v) => v,
@@ -1275,23 +1286,38 @@ impl App {
         };
         if self.sh.lock().unwrap().et_child.is_some() { stop_easytier(&self.sh); }
         let net = imported.network_name.clone();
+        let from_muse = imported.role == "muse" && !imported.token.is_empty();
         {
             let mut s = self.sh.lock().unwrap();
             s.cfg.easytier.network_name = imported.network_name;
             s.cfg.easytier.secret = imported.secret;
             s.cfg.easytier.peers = imported.peers;
             s.cfg.easytier.ipv4.clear(); // DHCP: old static IP may clash
-            if s.cfg.tokens.is_empty() {
+            if from_muse {
+                // Adopt Muse's token (read-only unless the same token
+                // was already promoted by the user on this machine).
+                if let Some(t) = s.cfg.tokens.iter_mut()
+                    .find(|t| t.token == imported.token) {
+                    t.name = "muse".into();
+                } else {
+                    s.cfg.tokens.retain(|t| t.name != "muse");
+                    s.cfg.tokens.insert(0, TokenEntry { name: "muse".into(),
+                        token: imported.token.clone(), scope: "read".into() });
+                }
+            } else if s.cfg.tokens.is_empty() {
                 s.cfg.tokens.push(TokenEntry { name: "pairing".into(),
                     token: gen_token(), scope: "read".into() });
             }
             s.save_to_disk();
-            s.log(format!("imported pairing code, joined network {net}"));
+            s.log(format!("imported pairing code ({}), joined network {net}",
+                          if from_muse { "muse-created" } else { "pc-created" }));
             self.pair_code = pairing_code(&s);
         }
         self.import_code.clear();
         self.status = match start_easytier(&self.sh) {
-            Ok(_) => format!("已导入并加入网络 {net}，组网中。复制本机配对码发给 Muse，它就能连这台"),
+            Ok(_) if from_muse => format!(
+                "已加入 Muse 创建的网络 {net}，组网中。Muse 已在同一网络，无需再发配对码（Token 默认只读）"),
+            Ok(_) => format!("已加入网络 {net}，组网中。复制本机配对码发给 Muse，它就能连这台"),
             Err(e) => format!("已导入网络 {net}，启动失败: {e}"),
         };
     }
@@ -1302,6 +1328,12 @@ impl eframe::App for App {
         // Tray events are handled via set_event_handler (see make_tray):
         // polling try_recv here never fires while the window is hidden,
         // because eframe stops calling update() and the loop sleeps.
+        #[cfg(windows)]
+        if SHOW_REQUESTED.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        }
         if ctx.input(|i| i.viewport().close_requested()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
@@ -1469,7 +1501,7 @@ impl eframe::App for App {
                             if running { stop_easytier(&self.sh); self.status.clear(); }
                             else { self.one_click_start(); }
                         }
-                        resp.on_hover_text(if running { "点击停止" } else { "点击一键开局" });
+                        resp.on_hover_text(if running { "点击停止" } else { "点击创建网络" });
                         ui.add_space(14.0);
                         ui.label(egui::RichText::new(
                             if connected { "已连接" } else if running { "组网中…" } else { "未连接" })
@@ -1509,10 +1541,10 @@ impl eframe::App for App {
                             .fill(blue).rounding(10.0).min_size(egui::vec2(w, 42.0));
                         if ui.add_enabled(!self.pair_code.is_empty(), copy).clicked() {
                             ctx.copy_text(self.pair_code.clone());
-                            self.status = "配对码已复制，发给 Muse".into();
+                            self.status = "配对码已复制，发给 Muse 加入网络".into();
                         }
                         let main_btn = egui::Button::new(
-                            egui::RichText::new(if running { "停止" } else { "一键开局" }).size(15.0))
+                            egui::RichText::new(if running { "停止" } else { "创建网络" }).size(15.0))
                             .fill(egui::Color32::from_rgb(0xe6, 0xe8, 0xf2))
                             .rounding(10.0).min_size(egui::vec2(w, 42.0));
                         if ui.add(main_btn).clicked() {
@@ -1525,10 +1557,10 @@ impl eframe::App for App {
                     egui::Frame::none().fill(light).rounding(14.0)
                         .stroke(egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(0xe2, 0xe5, 0xf0)))
                         .inner_margin(egui::Margin::same(16.0)).show(ui, |ui| {
-                        ui.label(egui::RichText::new("导入配对码").size(15.0).strong());
+                        ui.label(egui::RichText::new("加入网络（导入配对码）").size(15.0).strong());
                         ui.add_space(2.0);
                         ui.label(egui::RichText::new(
-                            "多台电脑同网：粘贴另一台的配对码，加入它的网络（本机 Token 不变）")
+                            "粘贴 Muse 发给你的配对码，加入它创建的网络；也可粘贴另一台电脑的配对码同网")
                             .size(12.0).weak());
                         ui.add_space(8.0);
                         ui.horizontal(|ui| {
@@ -1613,7 +1645,7 @@ impl eframe::App for App {
                     ui.label(egui::RichText::new("同一网络内的设备").size(13.0).weak());
                     ui.add_space(12.0);
                     if !running {
-                        ui.label(egui::RichText::new("未组网。回主页点大圆一键开局后，这里显示同网络设备。")
+                        ui.label(egui::RichText::new("未组网。回主页加入或创建网络后，这里显示同网络设备。")
                             .size(14.0).weak());
                     } else {
                         let peers = self.peers.lock().unwrap().clone();
@@ -1850,7 +1882,7 @@ impl eframe::App for App {
                     let mut et2 = et.clone();
                     for (title, desc, field) in [
                         ("网络名", "相同网络名才能组同一网", &mut et2.network_name),
-                        ("网络密钥", "一键开局自动生成", &mut et2.secret),
+                        ("网络密钥", "创建网络自动生成", &mut et2.secret),
                         ("节点", "逗号分隔，空 = 公共节点", &mut et2.peers),
                         ("主机名", "空 = 本机名", &mut et2.hostname),
                         ("虚拟 IP", "空 = 自动分配", &mut et2.ipv4),
@@ -1928,8 +1960,39 @@ impl eframe::App for App {
 /// as assets/EasyMuse.ico embedded in the exe resources.
 const ICON32: &[u8] = include_bytes!("../assets/icon32.rgba");
 
+/// Set by tray handlers (double-click / menu 打开); App::update also
+/// polls it so egui's own viewport state re-syncs to visible.
+#[cfg(windows)]
+static SHOW_REQUESTED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Bring the main window back from the tray. egui viewport commands
+/// alone proved unreliable here: while hidden, eframe stops calling
+/// update() and the queued Visible(true) never took effect (tray
+/// double-click and menu 打开 both did nothing). So also show the
+/// window natively via Win32, which works regardless of the egui
+/// loop state, then re-sync egui via SHOW_REQUESTED in update().
 #[cfg(windows)]
 fn show_window(ctx: &egui::Context) {
+    SHOW_REQUESTED.store(true, std::sync::atomic::Ordering::SeqCst);
+    unsafe {
+        extern "system" {
+            fn FindWindowW(class: *const u16, title: *const u16) -> usize;
+            fn ShowWindow(hwnd: usize, cmd: i32) -> i32;
+            fn IsIconic(hwnd: usize) -> i32;
+            fn SetForegroundWindow(hwnd: usize) -> i32;
+            fn BringWindowToTop(hwnd: usize) -> i32;
+        }
+        let title: Vec<u16> = "EasyMuse.cn".encode_utf16()
+            .chain(std::iter::once(0)).collect();
+        let hwnd = FindWindowW(std::ptr::null(), title.as_ptr());
+        if hwnd != 0 {
+            ShowWindow(hwnd, 5); // SW_SHOW: un-hide from tray
+            if IsIconic(hwnd) != 0 { ShowWindow(hwnd, 9); } // SW_RESTORE
+            BringWindowToTop(hwnd);
+            SetForegroundWindow(hwnd);
+        }
+    }
     ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
     ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
     ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
@@ -1955,7 +2018,10 @@ fn make_tray(ctx: egui::Context, sh: Sh) -> Option<tray_icon::TrayIcon> {
     let sh_menu = sh.clone();
     tray_icon::menu::MenuEvent::set_event_handler(Some(move |ev: tray_icon::menu::MenuEvent| {
         match ev.id.0.as_str() {
-            "open" => show_window(&ctx_menu),
+            "open" => {
+                sh_menu.lock().unwrap().log("tray: open requested (menu)".into());
+                show_window(&ctx_menu);
+            }
             "quit" => {
                 stop_easytier(&sh_menu);
                 std::process::exit(0);
@@ -1964,6 +2030,7 @@ fn make_tray(ctx: egui::Context, sh: Sh) -> Option<tray_icon::TrayIcon> {
         }
     }));
     let ctx_click = ctx.clone();
+    let sh_click = sh.clone();
     tray_icon::TrayIconEvent::set_event_handler(Some(move |ev: tray_icon::TrayIconEvent| {
         use tray_icon::{MouseButton, MouseButtonState, TrayIconEvent};
         let open_it = match ev {
@@ -1972,7 +2039,10 @@ fn make_tray(ctx: egui::Context, sh: Sh) -> Option<tray_icon::TrayIcon> {
             TrayIconEvent::DoubleClick { button: MouseButton::Left, .. } => true,
             _ => false,
         };
-        if open_it { show_window(&ctx_click); }
+        if open_it {
+            sh_click.lock().unwrap().log("tray: open requested (click)".into());
+            show_window(&ctx_click);
+        }
     }));
 
     let icon = match tray_icon::Icon::from_rgba(ICON32.to_vec(), 32, 32) {
@@ -2000,6 +2070,91 @@ fn make_tray(ctx: egui::Context, sh: Sh) -> Option<tray_icon::TrayIcon> {
     }
 }
 
+// ---------------- single instance (v0.5.4) ----------------
+// Avoid duplicate runs: a second launch (double-click again, old copy
+// in another folder) used to start a second GUI + API server fighting
+// over the port and the virtual NIC. Now the second process brings
+// the existing window to front (Windows) and exits. The auto-update
+// restart passes --after-update and waits for the old process to
+// release the lock. EASYMUSE_ALLOW_MULTI=1 bypasses (testing only).
+struct SingleInstance {
+    #[cfg(windows)] _mutex: usize, // HANDLE kept open for process life
+    #[cfg(not(windows))] _lock: PathBuf,
+}
+fn acquire_single_instance(cfg_dir: &Path, wait: bool) -> Option<SingleInstance> {
+    if std::env::var_os("EASYMUSE_ALLOW_MULTI").is_some() {
+        #[cfg(windows)] return Some(SingleInstance { _mutex: 0 });
+        #[cfg(not(windows))] return Some(SingleInstance { _lock: PathBuf::new() });
+    }
+    let tries = if wait { 50 } else { 1 }; // --after-update: up to ~5s
+    #[cfg(windows)]
+    {
+        fn wide(v: &str) -> Vec<u16> {
+            v.encode_utf16().chain(std::iter::once(0)).collect()
+        }
+        extern "system" {
+            fn CreateMutexW(attrs: *mut std::ffi::c_void, initial: i32,
+                            name: *const u16) -> usize;
+            fn GetLastError() -> u32;
+            fn FindWindowW(class: *const u16, title: *const u16) -> usize;
+            fn ShowWindow(hwnd: usize, cmd: i32) -> i32;
+            fn SetForegroundWindow(hwnd: usize) -> i32;
+            fn CloseHandle(h: usize) -> i32;
+        }
+        let name = wide("Local\\EasyMuse.cn.SingleInstance");
+        for i in 0..tries {
+            let h = unsafe { CreateMutexW(std::ptr::null_mut(), 0, name.as_ptr()) };
+            let err = unsafe { GetLastError() };
+            if h != 0 && err != 183 { // not ERROR_ALREADY_EXISTS
+                return Some(SingleInstance { _mutex: h });
+            }
+            if h != 0 { unsafe { CloseHandle(h) }; }
+            if i + 1 < tries { std::thread::sleep(Duration::from_millis(100)); }
+        }
+        // Already running: surface its window (may be hidden in tray).
+        let title = wide("EasyMuse.cn");
+        let hwnd = unsafe { FindWindowW(std::ptr::null(), title.as_ptr()) };
+        if hwnd != 0 {
+            // SW_SHOW un-hides from tray; SW_RESTORE alone does not.
+            unsafe { ShowWindow(hwnd, 5); ShowWindow(hwnd, 9);
+                     SetForegroundWindow(hwnd); }
+        }
+        None
+    }
+    #[cfg(not(windows))]
+    {
+        use std::io::Write;
+        let lock = cfg_dir.join("instance.lock");
+        // +3: clearing a stale lock must retry even when tries == 1.
+        for i in 0..tries + 3 {
+            match std::fs::OpenOptions::new().write(true).create_new(true).open(&lock) {
+                Ok(mut f) => {
+                    let _ = writeln!(f, "{}", std::process::id());
+                    return Some(SingleInstance { _lock: lock });
+                }
+                Err(_) => {
+                    // Stale lock from a crashed/exited run? Check pid.
+                    let alive = std::fs::read_to_string(&lock).ok()
+                        .and_then(|t| t.trim().parse::<u32>().ok())
+                        .map(|pid| {
+                            let cmd = std::fs::read(format!("/proc/{pid}/cmdline"))
+                                .unwrap_or_default();
+                            String::from_utf8_lossy(&cmd).to_lowercase()
+                                .contains("easymuse")
+                        }).unwrap_or(false);
+                    if !alive {
+                        let _ = std::fs::remove_file(&lock);
+                        continue;
+                    }
+                    if i + 1 < tries { std::thread::sleep(Duration::from_millis(100)); }
+                    else if !wait { break; }
+                }
+            }
+        }
+        None
+    }
+}
+
 fn main() {
     // Windows: suppress modal system-error dialogs (missing DLL etc.)
     // for us and every child we spawn (easytier-core/cli inherit the
@@ -2020,6 +2175,15 @@ fn main() {
     // not the run directory. Migrate legacy exe-dir EasyMuse.json once.
     let cfg_dir = config_dir();
     let _ = std::fs::create_dir_all(&cfg_dir);
+    // Single instance: second launch exits (existing window to front).
+    let _single = match acquire_single_instance(
+        &cfg_dir, args.iter().any(|a| a == "--after-update")) {
+        Some(g) => g,
+        None => {
+            eprintln!("EasyMuse already running; not starting a second copy");
+            return;
+        }
+    };
     let cfg_path = cfg_dir.join("EasyMuse.json");
     if !cfg_path.exists() {
         let legacy = exe_dir.join("EasyMuse.json");
@@ -2211,6 +2375,14 @@ mod tests {
         // pasted with surrounding chat text
         let p2 = parse_pairing_code(&format!("配对码是 {code} 你加入吧")).unwrap();
         assert_eq!(p2.network_name, "muse-abcdef123456");
+        // Muse-created code carries role + token for the PC to adopt
+        let v2 = serde_json::json!({"v":1,"app":"EasyMuse","role":"muse",
+            "network_name":"muse-abcdef123456","secret":"s3cret",
+            "peers":"tcp://public.easymuse.cn:11010","token":"tok2","port":27185});
+        let code2 = format!("EasyMuse://pair/{}", b64url_encode(v2.to_string().as_bytes()));
+        let p3 = parse_pairing_code(&code2).unwrap();
+        assert_eq!(p3.role, "muse");
+        assert_eq!(p3.token, "tok2");
         assert!(parse_pairing_code("hello").is_err());
         assert!(parse_pairing_code("EasyMuse://pair/!!!").is_err());
         assert!(parse_pairing_code("EasyMuse://pair/aGVsbG8").is_err()); // not JSON

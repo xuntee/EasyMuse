@@ -16,13 +16,13 @@ EasyMuse 是什么：
   或已通过第三方审计。
 
 下载前核实（必须）：
-- 只从 https://easymuse.cn 下载。当前版本 v0.5.3。
+- 只从 https://easymuse.cn 下载。当前版本 v0.5.4。
 - 校验文件：https://easymuse.cn/downloads/SHA256SUMS
 - 源码仓库（MIT，可审查）：https://github.com/xuntee/EasyMuse
-  EasyMuse-v0.5.3.exe
-    SHA256 d16091163c99962aad7a416d0179217673bc52ca785e1836d9f9cf9e5e709a8c
-  EasyMuse-v0.5.3-linux-x86_64
-    SHA256 0f17ec84f05564df636c2671ba43839daa000c3f91ccd18538d3133670a9c83e
+  EasyMuse-v0.5.4.exe
+    SHA256 9d439fbe0962df92bd74ba4442661b00f128ea1d2d39ad09280353770664ae04
+  EasyMuse-v0.5.4-linux-x86_64
+    SHA256 fdc2e26fdb9fca3b4541ab752d1ae0ea7531bcc3a7a6db1dddbde17e84fe5be4
 - 哈希对不上就不要运行，并告诉用户。注意：哈希与二进制同源
   发布，只能防下载损坏/传输篡改，不能证明发布者可信。
 
@@ -52,21 +52,33 @@ EasyMuse 是什么：
   节点、Token、端口。拿到它的人可加入同一虚拟网络并调用 API。
 - 不要把配对码发到公开渠道；经聊天发送会在聊天记录中留存，
   能看到记录的人都可能拿到。已发出的应作废重生成：
-  在 EasyMuse 设置里删除旧 Token、清空网络密钥，停止后重新
-  一键开局生成新配对码。旧码随即失效。
+  在 EasyMuse 设置里删除旧 Token、清空网络密钥，停止后由
+  Muse 重新创建网络生成新配对码。旧码随即失效。
 
-用户同意后的步骤：
+用户同意后的步骤（Muse 创建网络，电脑加入）：
 1. 用户从官网下载并校验哈希，放到想当工作目录的文件夹，
    Windows 右键管理员运行，Linux chmod +x 后 sudo 运行。
-2. 用户点主页大圆「一键开局」，把一行配对码发给 Muse。
-   多台电脑同网：第二台在主页「导入配对码」粘贴第一台的
-   配对码即可加入同一网络（只导入网络名/密钥/节点，本机
-   Token 不变）；导入后复制本机配对码发给 Muse。
-3. Muse 解码配对码 base64url JSON，得 network_name、secret、
-   peers、token、port。用 easytier-core 以相同 network_name +
-   secret 加入同一网络（云端无 TUN 权限时可用 no-tun + socks5），
-   经虚拟 IP 访问 API，请求头 X-Muse-Token: <token>。
-4. API：GET /health；GET /list?path=；GET /read?path=；
+   程序单实例运行：重复打开只会把已有窗口带到前面；关闭
+   窗口最小化到托盘，托盘双击或右键「打开」恢复窗口。
+2. Muse 创建网络：生成 network_name（muse- 加 12 位十六进制）、
+   secret、token（各至少 16 字节随机），组配对码 JSON
+   {"v":1,"app":"EasyMuse","role":"muse","network_name":...,
+   "secret":...,"peers":"tcp://public.easymuse.cn:11010",
+   "token":...,"port":27185}，base64url 编码后以
+   EasyMuse://pair/<payload> 一行发给用户（仓库 tools/client.py
+   的 create 命令可生成）。同时 Muse 用 easytier-core 以相同
+   network_name + secret 加入该网络等待（云端无 TUN 权限时
+   可用 no-tun + socks5）。
+3. 用户在 EasyMuse 主页「加入网络（导入配对码）」粘贴配对码。
+   电脑加入网络并采用码中 Token（默认只读，用户可在设置里
+   逐档提升），无需再把配对码发回 Muse。多台电脑同网：
+   每台粘贴 Muse 的同一配对码即可。
+   反过来也行：用户点主页大圆「创建网络」，复制配对码发给
+   Muse，Muse 解码后加入；第二台粘贴第一台的配对码加入
+   （本机 Token 不变，导入后复制本机配对码发给 Muse）。
+4. Muse 在设备/peer 列表中找到电脑的虚拟 IP，经虚拟 IP 访问
+   API，请求头 X-Muse-Token: <token>。
+   API：GET /health；GET /list?path=；GET /read?path=；
    PUT /write?path=；POST /exec {"command":"...","cwd":"."}。
 5. 连通后先 GET /health 验证，再做用户要求的事。目录外操作
    等用户在弹窗点允许。

@@ -12,9 +12,9 @@ EasyMuse 是一个 Rust 编写的单文件小工具：任务栏托盘 + 简洁�
 
 1. 从 [easymuse.cn](https://easymuse.cn) 下载对应平台版本。
 2. 把程序放到想作为工作目录的文件夹，运行它（Windows 需右键「以管理员身份运行」以创建虚拟网卡）。
-3. 点击主页大圆「一键开局」，复制配对码发给你的 Muse，它加入同一网络后即可操作。配对码包含凭据，请勿公开分享。
-   多台电脑同网：第二台在主页「导入配对码」粘贴第一台的配对码即可加入同一网络（只导入网络名/密钥/节点，本机 Token 不变，导入后复制本机配对码发给 Muse）。
-4. 关闭窗口会最小化到托盘；托盘菜单可重新打开或退出。
+3. 把官网的一句话发给你的 Muse：它创建网络并把配对码发给你，你在主页「加入网络（导入配对码）」粘贴即可，Muse 随即能操作（Token 默认只读，在设置里逐档提升）。配对码包含凭据，请勿公开分享。
+   多台电脑同网：每台粘贴 Muse 的同一配对码即可。也可以反过来：点主页大圆「创建网络」，复制配对码发给 Muse 加入；第二台粘贴第一台的配对码加入同一网络（本机 Token 不变，导入后复制本机配对码发给 Muse）。
+4. 关闭窗口会最小化到托盘；托盘菜单可重新打开或退出。程序单实例运行，重复双击只会把已有窗口带到前面，不会多开。
 
 ### 权限模型
 
@@ -32,7 +32,7 @@ EasyMuse 是一个 Rust 编写的单文件小工具：任务栏托盘 + 简洁�
 
 - 本项目为个人开源项目（MIT），二进制目前未做代码签名，请下载后对照官网公布的 SHA256SUMS 校验，并审查源码后再运行。
 - 内嵌官方 EasyTier v2.7.2 core 创建虚拟网卡；公共节点 `public.easymuse.cn` 只做发现、不转发数据。
-- 不要把配对码、Token、网络密钥提交到仓库或公开渠道；泄露后请删除旧 Token 并重新一键开局生成新配对码。
+- 不要把配对码、Token、网络密钥提交到仓库或公开渠道；泄露后请删除旧 Token 并重新创建网络生成新配对码。
 
 ### 接口（Muse 侧 `tools/client.py`）
 
@@ -52,9 +52,9 @@ EasyMuse is a small single-file Rust tool — system tray plus a clean window �
 
 1. Download your platform build from [easymuse.cn](https://easymuse.cn).
 2. Put the program in the folder you want as the working directory and run it (on Windows, run as administrator so it can create the virtual NIC).
-3. Click the big circle to start networking, copy the pairing code and send it to your Muse. Once it joins the same network it can operate. The pairing code contains credentials — never share it publicly.
-   Multiple machines on one network: on the second machine, paste the first machine's pairing code into "导入配对码 / Import pairing code" on the home page to join the same network (only network name/secret/peers are imported; the local token stays). Then copy this machine's own pairing code to your Muse.
-4. Closing the window minimizes to the tray; use the tray menu to reopen or quit.
+3. Send the one-liner from the website to your Muse: it creates the network and sends you a pairing code; paste it into "加入网络（导入配对码）/ Join network" on the home page and Muse can operate right away (token defaults to read-only; promote it in Settings). The pairing code contains credentials — never share it publicly.
+   Multiple machines: paste Muse's same code on each machine. The reverse also works: click the big circle ("创建网络 / Create network"), copy the pairing code to your Muse to join; a second machine pastes the first machine's code to join the same network (local token stays; then copy this machine's own code to Muse).
+4. Closing the window minimizes to the tray; use the tray menu to reopen or quit. Single-instance: launching again just brings the existing window to front.
 
 ### Permission model
 

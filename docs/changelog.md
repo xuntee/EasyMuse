@@ -1,5 +1,25 @@
 # changelog
 
+## v0.5.4 (2027-01-01) Muse 创建网络 + 单实例 + 托盘恢复修复
+
+- 流程反转：Muse 创建网络发配对码、PC 导入加入。配对码新增
+  role 字段；role="muse" 的码 PC 导入后采用码中 Token（默认
+  只读，已提升过同 Token 则保留权限），Muse 已在同一网络，
+  无需再把配对码发回。role="pc"/旧码行为不变（只导入网络
+  身份，本机 Token 不变）。主页按钮「一键开局」改「创建网络」，
+  导入卡片改「加入网络（导入配对码）」；官网三步、复制提示、
+  agent.txt、README 中英文同步新流程。tools/client.py 新增
+  create 命令生成 Muse 侧配对码（--join 同时组网等待）。
+- 单实例防多开：Windows 命名互斥体，重复启动把已有窗口带到
+  前面后退出；Linux 配置目录 PID 锁（ stale 自动清理）。
+  自动更新重启带 --after-update 等旧进程释放锁。
+  EASYMUSE_ALLOW_MULTI=1 可绕过（仅测试）。
+- 托盘恢复窗口修复：双击托盘/菜单「打开」此前只发 egui
+  viewport 命令，窗口隐藏时 eframe 不跑 update、命令不生效，
+  主界面出不来。改为 Win32 原生 ShowWindow(SW_SHOW/RESTORE)+
+  前置，同时置标志让 update 重新同步 egui 可见状态；托盘
+  打开请求记入日志便于排查。单实例二次启动同样 SW_SHOW。
+
 ## v0.5.3 (2027-01-01) 导入配对码（多电脑同网）
 
 - 主页新增「导入配对码」：粘贴另一台的配对码（容忍前后带
