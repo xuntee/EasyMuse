@@ -4,6 +4,27 @@
   正文存 docs/releases/vX.Y.Z.md，流程见 docs/releasing.md。v0.5.5 已补齐
   （含未单独发 Release 的 v0.5.4 改进）。
 
+## v0.5.10 (2027-01-01) 内置 HTTPS 下载避 360 拦截 + 主页检查更新按钮
+
+- 根源：自动更新 spawn 系统 curl.exe 下载，360 安全卫士弹
+  「有程序正在进行可疑操作…使用系统自带 curl 下载文件」建议
+  阻止，用户更新被卡（2027-01-01 截图）。
+- 新增 src/https.rs 内置 HTTPS GET 客户端（rustls ring +
+  webpki-roots 证书校验）：重定向、chunked/content-length/
+  close-delimited、进度回调、https_proxy 环境变量 CONNECT
+  代理；不请求 gzip（更新包已压缩）。version.json 检查与
+  新版下载都改走它，src/ 内再无 curl 子进程。exe 只依赖
+  系统 DLL（llvm-objdump 核对），体积 12.66MB→13.55MB。
+- 主页底部加当前版本 + 「检查更新」按钮（检查/下载中禁用，
+  百分比进度条保留，已是最新/失败直接显示）；设置页按钮保留。
+- cargo test 13 过（新增 https URL/重定向/base64 单测）；
+  实测内置客户端拉 easymuse.cn/version.json + 下载 v0.5.9
+  linux 包 15,312,808 字节，SHA256 与 manifest 一致；
+  Win/Linux 编译成功。未真机验证：360 不再拦截、主页按钮
+  点击，需用户升级后确认（注意：从旧版升到本版这一次下载
+  仍由旧版的 curl 完成，可能再被 360 拦一次，点允许即可；
+  之后更新不再走 curl）。
+
 ## v0.5.9 (2027-01-01) 目录外授权按目录记住，子文件不再逐个弹
 
 - 根源：旧「允许并记住」把规则存为单个文件路径 + 单个操作

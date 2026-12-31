@@ -5,6 +5,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod control;
+mod https;
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -828,9 +829,10 @@ fn config_dir() -> PathBuf {
 // Manifest https://easymuse.cn/version.json:
 // {"version":"0.5.0","windows":{"url":...,"sha256":...,"size":...},
 //  "linux":{...}}
-// HTTPS via system curl (built into Windows 10+/Linux); no TLS stack
-// linked into the exe. Downloaded build is sha256-verified before the
-// restart prompt; replacing the exe happens only after user confirms.
+// HTTPS is built in (src/https.rs, rustls): spawning the system
+// curl.exe made 360 安全卫士 block the update download as suspicious
+// (v0.5.10). Downloaded build is sha256-verified before the restart
+// prompt; replacing the exe happens only after user confirms.
 const UPDATE_MANIFEST: &str = "https://easymuse.cn/version.json";
 #[derive(Clone)]
 struct UpdateInfo { version: String, url: String, sha256: String, size: u64 }
@@ -889,16 +891,6 @@ fn update_file_verified(path: &Path, size: u64, sha256: &str) -> bool {
     sha256.is_empty() || sha256_hex(&data) == sha256
 }
 
-fn curl_text(url: &str) -> Result<String, String> {
-    let out = no_window(&mut Command::new("curl"))
-        .args(["-fsSL", "--max-time", "20", url])
-        .output().map_err(|e| format!("curl: {e}"))?;
-    if !out.status.success() {
-        return Err(format!("curl {}: {}", out.status,
-                           String::from_utf8_lossy(&out.stderr).trim()));
-    }
-    Ok(String::from_utf8_lossy(&out.stdout).to_string())
-}
 
 /// Check manifest; if newer, download + verify automatically, then park
 /// in Ready for the GUI confirm dialog. Runs on a background thread.
@@ -917,7 +909,7 @@ fn check_update(sh: &Sh, upd: &Upd) {
         sh.lock().unwrap().log(format!("update check failed: {msg}"));
         *upd.lock().unwrap() = UpdateState::Error(msg);
     };
-    let text = match curl_text(UPDATE_MANIFEST) {
+    let text = match https::get_text(UPDATE_MANIFEST, Duration::from_secs(20)) {
         Ok(t) => t,
         Err(e) => return fail(upd, sh, e),
     };
@@ -996,32 +988,17 @@ fn check_update(sh: &Sh, upd: &Upd) {
     let _ = std::fs::remove_file(&tmp);
     sh.lock().unwrap().log(format!("update: v{version} found, downloading {}", info.url));
     *upd.lock().unwrap() = UpdateState::Downloading(version.clone(), 0, info.size);
-    // Spawn curl and poll the .part file size so the GUI can show a
-    // live percentage (user asked: 下载显示百分百). Total comes from
-    // the manifest size; if it is 0 we show downloaded MB instead.
-    let mut child = match no_window(&mut Command::new("curl"))
-        .args(["-fL", "-sS", "--max-time", "600", "-o"])
-        .arg(&tmp).arg(&info.url)
-        .stdout(Stdio::null()).stderr(Stdio::piped()).spawn() {
-        Ok(c) => c,
-        Err(e) => return fail(upd, sh, format!("curl: {e}")),
-    };
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(st)) => break st,
-            Ok(None) => {
-                let got = std::fs::metadata(&tmp).map(|m| m.len()).unwrap_or(0);
-                *upd.lock().unwrap() =
-                    UpdateState::Downloading(version.clone(), got, info.size);
-                std::thread::sleep(Duration::from_millis(200));
-            }
-            Err(e) => return fail(upd, sh, format!("curl wait: {e}")),
-        }
-    };
-    if !status.success() {
-        let mut err = String::new();
-        if let Some(mut se) = child.stderr.take() { let _ = se.read_to_string(&mut err); }
-        return fail(upd, sh, format!("download {status}: {}", err.trim()));
+    // Built-in HTTPS download (no curl.exe child process for 360 to
+    // flag); progress callback drives the live percentage (user
+    // asked: 下载显示百分百). Total comes from the manifest size;
+    // if it is 0 we show downloaded MB instead.
+    let dl = https::download(&info.url, &tmp, Duration::from_secs(600),
+        &mut |got| {
+            *upd.lock().unwrap() =
+                UpdateState::Downloading(version.clone(), got, info.size);
+        });
+    if let Err(e) = dl {
+        return fail(upd, sh, format!("download: {e}"));
     }
     // 100% while verifying, so the bar does not vanish mid-check.
     *upd.lock().unwrap() = UpdateState::Downloading(
@@ -2090,30 +2067,55 @@ impl eframe::App for App {
                             }
                         });
                     });
-                    match &upd_state {
-                        UpdateState::Checking => { ui.add_space(8.0);
-                            ui.label(egui::RichText::new("正在检查更新…").size(13.0).weak()); }
-                        UpdateState::Downloading(v, got, total) => { ui.add_space(8.0);
-                            ui.label(egui::RichText::new(
-                                download_progress_label(v, *got, *total))
-                                .size(13.0).color(blue));
-                            if let Some(pct) = download_percent(*got, *total) {
-                                ui.add(egui::ProgressBar::new(pct as f32 / 100.0)
-                                    .desired_width(320.0));
-                            } }
-                        UpdateState::Ready(info, path) if self.upd_dismissed => {
-                            ui.add_space(8.0);
-                            ui.horizontal(|ui| {
-                                ui.label(egui::RichText::new(format!(
-                                    "新版 v{} 已就绪", info.version)).size(13.0).color(blue));
-                                if ui.button("立即重启更新").clicked() {
+                    // Version + manual update check on the home page
+                    // (user asked: 主页加检查更新按钮; settings page has
+                    // the same button, both drive check_update).
+                    ui.add_space(14.0);
+                    ui.horizontal(|ui| {
+                        let busy = matches!(upd_state,
+                            UpdateState::Checking | UpdateState::Downloading(..));
+                        let desc = match &upd_state {
+                            UpdateState::Checking => "正在检查更新…".to_string(),
+                            UpdateState::Downloading(v, got, total) =>
+                                download_progress_label(v, *got, *total),
+                            UpdateState::Ready(info, _) =>
+                                format!("新版 v{} 已就绪", info.version),
+                            UpdateState::UpToDate => "已是最新版".to_string(),
+                            UpdateState::Error(e) => format!("检查失败: {e}"),
+                            UpdateState::Idle => String::new(),
+                        };
+                        ui.label(egui::RichText::new(format!(
+                            "当前 v{}{}", env!("CARGO_PKG_VERSION"),
+                            if desc.is_empty() { String::new() }
+                            else { format!(" · {desc}") }))
+                            .size(13.0).weak());
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if let UpdateState::Ready(_, path) = &upd_state {
+                                if self.upd_dismissed
+                                    && ui.button("立即重启更新").clicked() {
                                     if let Err(e) = apply_update(&self.sh, path) {
                                         self.status = format!("更新失败: {e}");
                                     }
                                 }
-                            });
+                            }
+                            let b = egui::Button::new(
+                                egui::RichText::new("检查更新").size(14.0))
+                                .fill(egui::Color32::from_rgb(0xe6, 0xe8, 0xf2))
+                                .rounding(10.0).min_size(egui::vec2(110.0, 36.0));
+                            if ui.add_enabled(!busy, b).clicked() {
+                                self.upd_dismissed = false;
+                                let (sh2, upd2) = (self.sh.clone(), self.upd.clone());
+                                std::thread::spawn(move || check_update(&sh2, &upd2));
+                            }
+                        });
+                    });
+                    if let UpdateState::Downloading(v, got, total) = &upd_state {
+                        if let Some(pct) = download_percent(*got, *total) {
+                            ui.add_space(6.0);
+                            ui.add(egui::ProgressBar::new(pct as f32 / 100.0)
+                                .desired_width(320.0));
+                            let _ = v;
                         }
-                        _ => {}
                     }
                     if !is_admin() {
                         ui.add_space(8.0);

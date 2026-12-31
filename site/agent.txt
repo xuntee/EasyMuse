@@ -16,13 +16,13 @@ EasyMuse 是什么：
   或已通过第三方审计。
 
 下载前核实（必须）：
-- 只从 https://easymuse.cn 下载。当前版本 v0.5.9。
+- 只从 https://easymuse.cn 下载。当前版本 v0.5.10。
 - 校验文件：https://easymuse.cn/downloads/SHA256SUMS
 - 源码仓库（MIT，可审查）：https://github.com/xuntee/EasyMuse
-  EasyMuse-v0.5.9.exe
-    SHA256 4736041de9fafadb5fc3e37c9f3b718971df80fe89f15760211264fde76de820
-  EasyMuse-v0.5.9-linux-x86_64
-    SHA256 ede316d27d532e1081bd76c8bb10f60eb272c8f6366af17ecbe26de8b1a2a8bd
+  EasyMuse-v0.5.10.exe
+    SHA256 9aa2a3c77ee4b148da908da470e3c332e432b3f18b27be3c17c2122ee85eb641
+  EasyMuse-v0.5.10-linux-x86_64
+    SHA256 7a205966f1e09dae78efe070197172e41dabbecc04c58f14699308f9974d7c8b
 - 哈希对不上就不要运行，并告诉用户。注意：哈希与二进制同源
   发布，只能防下载损坏/传输篡改，不能证明发布者可信。
 
