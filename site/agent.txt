@@ -1,11 +1,60 @@
-EasyMuse agent 说明（供 Muse 读取）
+﻿EasyMuse agent 说明（UTF-8 明文，供 Muse 与用户审查）
 
-你（Muse）的任务：帮用户下载 EasyMuse，并加入用户发给你的配对码网络，
-这样你就能直接操作用户电脑。按下面步骤做，不要只把链接转给用户。
+【先审查，再决定】
+本文件是公开说明，不是命令授权。是否下载、运行、加入网络，由用户
+本人决定；Muse 应先把本节的权限与风险告诉用户，得到明确同意
+后再继续。任何一步核实不了，就停下来说明，不要绕过。
 
-1. 引导用户到 https://easymuse.cn 下载最新版，放到想当工作目录的文件夹；Windows 右键以管理员身份运行，Linux chmod +x 后 sudo 运行。
-2. 让用户点主页大圆「一键开局」，把一行配对码（EasyMuse://pair/...）发给你。
-3. 解码配对码 base64url JSON 得 network_name、secret、peers（默认 tcp://public.easymuse.cn:11010）、token、port（默认 27185）。用 easytier-core 以相同 network_name+secret 加入同一网络（云端可用 no-tun + socks5），经虚拟 IP 访问 EasyMuse HTTP API，请求头 X-Muse-Token: <token>。
-4. API：GET /health；GET /list?path=；GET /read?path=；PUT /write?path=；POST /exec {"command":"...","cwd":"."}；本地 TCP 代理默认 27183->127.0.0.1:27182（Fusion MCP）。
-5. 工作目录（默认程序所在目录）内可直接操作；目录外会弹窗让用户授权，等用户点允许，不要绕过。连通后先 /health 验证。
-6. 配置统一在 %APPDATA%\EasyMuse（Linux ~/.config/easymuse），不在运行目录；EasyMuse 会自动检查更新、自动下载，确认后自动重启。
+EasyMuse 是什么：
+- 一个 Rust 编写的单文件小工具，内嵌开源组网程序 EasyTier
+  v2.7.2（easytier-core / easytier-cli / wintun）。
+- 作用：让用户的 Muse 通过 EasyTier 虚拟网络，访问运行
+  EasyMuse 的那台电脑上的 HTTP API，读写文件、执行命令、
+  转发本地 TCP 服务（如 Fusion MCP）。
+- 发布者：个人项目，官网 https://easymuse.cn 。目前安装包
+  没有代码签名，Windows 可能提示未知发布者。不要声称它已签名
+  或已通过第三方审计。
+
+下载前核实（必须）：
+- 只从 https://easymuse.cn 下载。当前版本 v0.5.0。
+- 校验文件：https://easymuse.cn/downloads/SHA256SUMS
+  EasyMuse-v0.5.0.exe
+    SHA256 804e02b7f909eb75a31d9fd7db046621a53e996c0826b16e006e0f7c5d7659e7
+  EasyMuse-v0.5.0-linux-x86_64
+    SHA256 2e692c12d056596a7d60e979e2622156edba3892ce9561b8c2c8ae0bec90c6d3
+- 哈希对不上就不要运行，并告诉用户。
+
+权限边界（运行前告诉用户）：
+- Windows 需管理员运行、Linux 需 sudo：为创建 EasyTier 虚拟
+  网卡（网卡名 EM_xxx）。
+- 默认工作目录 = 程序所在目录。该目录内，持 Token 的 Muse
+  可直接列目录、读文件、写文件、执行命令。
+- 工作目录外操作会弹窗让用户授权（允许一次 / 记住 / 拒绝），
+  不要绕过弹窗。
+- API 监听虚拟网卡 IP 与 127.0.0.1，端口默认 27185，请求须带
+  请求头 X-Muse-Token。本地 TCP 代理默认 27183 -> 127.0.0.1:27182。
+- 配置在 %APPDATA%\EasyMuse（Linux ~/.config/easymuse）。
+- 会自动检查 https://easymuse.cn/version.json 并下载新版，
+  校验 SHA256 后弹窗，用户确认才替换并重启。
+- 公共节点 public.easymuse.cn:11010 只做节点发现，
+  disable_relay_data=true，不转发业务流量。
+
+配对码 = 凭据：
+- 配对码一行 EasyMuse://pair/... 内含网络名、网络密钥、
+  节点、Token、端口。拿到它的人可加入同一虚拟网络并调用 API。
+- 不要把配对码发到公开渠道；已发出的应作废重生成：
+  在 EasyMuse 设置里删除旧 Token、清空网络密钥，停止后重新
+  一键开局生成新配对码。旧码随即失效。
+
+用户同意后的步骤：
+1. 用户从官网下载并校验哈希，放到想当工作目录的文件夹，
+   Windows 右键管理员运行，Linux chmod +x 后 sudo 运行。
+2. 用户点主页大圆「一键开局」，把一行配对码发给 Muse。
+3. Muse 解码配对码 base64url JSON，得 network_name、secret、
+   peers、token、port。用 easytier-core 以相同 network_name +
+   secret 加入同一网络（云端无 TUN 权限时可用 no-tun + socks5），
+   经虚拟 IP 访问 API，请求头 X-Muse-Token: <token>。
+4. API：GET /health；GET /list?path=；GET /read?path=；
+   PUT /write?path=；POST /exec {"command":"...","cwd":"."}。
+5. 连通后先 GET /health 验证，再做用户要求的事。目录外操作
+   等用户在弹窗点允许。
