@@ -786,5 +786,56 @@ fn main() {
             .with_title("muse-sync"),
         ..Default::default()
     };
-    let _ = eframe::run_native("muse-sync", options, Box::new(|_cc| Ok(Box::new(app))));
+    let _ = eframe::run_native("muse-sync", options, Box::new(|cc| {
+        setup_cjk_font(&cc.egui_ctx);
+        Ok(Box::new(app))
+    }));
+}
+
+// egui's bundled default font has no CJK glyphs (Chinese shows as tofu boxes).
+// Load a system Chinese font at startup and make it the preferred family font.
+// Windows: Microsoft YaHei, falling back to SimHei / SimSun / DengXian.
+// Linux paths are for local verification only.
+fn setup_cjk_font(ctx: &egui::Context) {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    #[cfg(windows)]
+    {
+        let windir = std::env::var_os("WINDIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+        let fonts = windir.join("Fonts");
+        for name in ["msyh.ttc", "simhei.ttf", "simsun.ttc", "Deng.ttf", "msjh.ttc"] {
+            candidates.push(fonts.join(name));
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        for p in [
+            "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
+            "/usr/share/fonts/truetype/arphic/uming.ttc",
+        ] {
+            candidates.push(PathBuf::from(p));
+        }
+    }
+    for path in candidates {
+        if let Ok(bytes) = std::fs::read(&path) {
+            let mut fonts = egui::FontDefinitions::default();
+            fonts.font_data.insert(
+                "cjk".to_owned(),
+                egui::FontData::from_owned(bytes),
+            );
+            for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+                fonts
+                    .families
+                    .entry(family)
+                    .or_default()
+                    .insert(0, "cjk".to_owned());
+            }
+            ctx.set_fonts(fonts);
+            return;
+        }
+    }
+    // No system CJK font found: keep egui defaults rather than failing to start.
 }
