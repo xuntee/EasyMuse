@@ -16,13 +16,13 @@ EasyMuse 是什么：
   或已通过第三方审计。
 
 下载前核实（必须）：
-- 只从 https://easymuse.cn 下载。当前版本 v0.5.2。
+- 只从 https://easymuse.cn 下载。当前版本 v0.5.3。
 - 校验文件：https://easymuse.cn/downloads/SHA256SUMS
 - 源码仓库（MIT，可审查）：https://github.com/xuntee/EasyMuse
-  EasyMuse-v0.5.2.exe
-    SHA256 6f1ea48cc7a2104453e6345d759624ff00163834f642890a013cb9c25f15bdc8
-  EasyMuse-v0.5.2-linux-x86_64
-    SHA256 8d529476348d2765730f36b687dc565058a97bed866a0d627c551207284e0684
+  EasyMuse-v0.5.3.exe
+    SHA256 d16091163c99962aad7a416d0179217673bc52ca785e1836d9f9cf9e5e709a8c
+  EasyMuse-v0.5.3-linux-x86_64
+    SHA256 0f17ec84f05564df636c2671ba43839daa000c3f91ccd18538d3133670a9c83e
 - 哈希对不上就不要运行，并告诉用户。注意：哈希与二进制同源
   发布，只能防下载损坏/传输篡改，不能证明发布者可信。
 
@@ -59,6 +59,9 @@ EasyMuse 是什么：
 1. 用户从官网下载并校验哈希，放到想当工作目录的文件夹，
    Windows 右键管理员运行，Linux chmod +x 后 sudo 运行。
 2. 用户点主页大圆「一键开局」，把一行配对码发给 Muse。
+   多台电脑同网：第二台在主页「导入配对码」粘贴第一台的
+   配对码即可加入同一网络（只导入网络名/密钥/节点，本机
+   Token 不变）；导入后复制本机配对码发给 Muse。
 3. Muse 解码配对码 base64url JSON，得 network_name、secret、
    peers、token、port。用 easytier-core 以相同 network_name +
    secret 加入同一网络（云端无 TUN 权限时可用 no-tun + socks5），

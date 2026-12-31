@@ -13,6 +13,7 @@ EasyMuse 是一个 Rust 编写的单文件小工具：任务栏托盘 + 简洁�
 1. 从 [easymuse.cn](https://easymuse.cn) 下载对应平台版本。
 2. 把程序放到想作为工作目录的文件夹，运行它（Windows 需右键「以管理员身份运行」以创建虚拟网卡）。
 3. 点击主页大圆「一键开局」，复制配对码发给你的 Muse，它加入同一网络后即可操作。配对码包含凭据，请勿公开分享。
+   多台电脑同网：第二台在主页「导入配对码」粘贴第一台的配对码即可加入同一网络（只导入网络名/密钥/节点，本机 Token 不变，导入后复制本机配对码发给 Muse）。
 4. 关闭窗口会最小化到托盘；托盘菜单可重新打开或退出。
 
 ### 权限模型
@@ -52,6 +53,7 @@ EasyMuse is a small single-file Rust tool — system tray plus a clean window �
 1. Download your platform build from [easymuse.cn](https://easymuse.cn).
 2. Put the program in the folder you want as the working directory and run it (on Windows, run as administrator so it can create the virtual NIC).
 3. Click the big circle to start networking, copy the pairing code and send it to your Muse. Once it joins the same network it can operate. The pairing code contains credentials — never share it publicly.
+   Multiple machines on one network: on the second machine, paste the first machine's pairing code into "导入配对码 / Import pairing code" on the home page to join the same network (only network name/secret/peers are imported; the local token stays). Then copy this machine's own pairing code to your Muse.
 4. Closing the window minimizes to the tray; use the tray menu to reopen or quit.
 
 ### Permission model

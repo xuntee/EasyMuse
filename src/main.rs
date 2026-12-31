@@ -901,6 +901,56 @@ fn b64url_encode(data: &[u8]) -> String {
     }
     out
 }
+fn b64url_decode(s: &str) -> Result<Vec<u8>, String> {
+    fn val(c: u8) -> Result<u32, String> {
+        match c {
+            b'A'..=b'Z' => Ok((c - b'A') as u32),
+            b'a'..=b'z' => Ok((c - b'a' + 26) as u32),
+            b'0'..=b'9' => Ok((c - b'0' + 52) as u32),
+            b'-' => Ok(62),
+            b'_' => Ok(63),
+            _ => Err("配对码含非法字符".into()),
+        }
+    }
+    let s = s.trim_end_matches('=');
+    if s.len() % 4 == 1 { return Err("配对码长度不对".into()); }
+    let mut out = Vec::new();
+    for chunk in s.as_bytes().chunks(4) {
+        let mut n: u32 = 0;
+        for i in 0..4 {
+            n = (n << 6) | if i < chunk.len() { val(chunk[i])? } else { 0 };
+        }
+        out.push((n >> 16) as u8);
+        if chunk.len() > 2 { out.push((n >> 8) as u8); }
+        if chunk.len() > 3 { out.push(n as u8); }
+    }
+    Ok(out)
+}
+struct ImportedPair { network_name: String, secret: String, peers: String }
+/// Parse a pasted pairing code (tolerates surrounding text/whitespace,
+/// e.g. pasted from a chat message). Only network identity is imported:
+/// the token/port inside belong to the source machine's API, this
+/// machine keeps (or generates) its own token.
+fn parse_pairing_code(input: &str) -> Result<ImportedPair, String> {
+    let start = input.find("EasyMuse://pair/")
+        .ok_or("没找到配对码，请粘贴完整的 EasyMuse://pair/... 一行")?;
+    let rest = &input[start + "EasyMuse://pair/".len()..];
+    let payload: String = rest.chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_' || *c == '=')
+        .collect();
+    if payload.is_empty() { return Err("配对码为空".into()); }
+    let raw = b64url_decode(&payload)?;
+    let v: serde_json::Value = serde_json::from_slice(&raw)
+        .map_err(|_| "配对码解码失败，可能复制不完整".to_string())?;
+    let get = |k: &str| v[k].as_str().unwrap_or("").trim().to_string();
+    let (network_name, secret) = (get("network_name"), get("secret"));
+    if network_name.is_empty() || secret.is_empty() {
+        return Err("配对码缺网络名或网络密钥".into());
+    }
+    let peers = get("peers");
+    Ok(ImportedPair { network_name, secret,
+        peers: if peers.is_empty() { DEFAULT_PEER.to_string() } else { peers } })
+}
 fn pairing_code(shared: &Shared) -> String {
     let et = &shared.cfg.easytier;
     let peers = if et.peers.trim().is_empty() { DEFAULT_PEER.to_string() } else { et.peers.trim().to_string() };
@@ -1178,6 +1228,7 @@ struct App {
     proxy_target: String,
     status: String,
     pair_code: String,
+    import_code: String,
     upd: Upd,
     upd_dismissed: bool,
     peers: Arc<Mutex<Result<Vec<PeerInfo>, String>>>,
@@ -1209,6 +1260,39 @@ impl App {
         self.status = match start_easytier(&self.sh) {
             Ok(_) => "组网中，复制配对码发给 Muse".into(),
             Err(e) => format!("启动失败: {e}"),
+        };
+    }
+
+    /// Import a pairing code from another machine and join its network
+    /// (multi-PC same network). Switches network identity, keeps this
+    /// machine's own token (generates a read-only one if none), then
+    /// (re)starts EasyTier. The local pairing code is regenerated so
+    /// Muse can reach THIS machine too.
+    fn import_pairing(&mut self) {
+        let imported = match parse_pairing_code(&self.import_code) {
+            Ok(v) => v,
+            Err(e) => { self.status = format!("导入失败: {e}"); return; }
+        };
+        if self.sh.lock().unwrap().et_child.is_some() { stop_easytier(&self.sh); }
+        let net = imported.network_name.clone();
+        {
+            let mut s = self.sh.lock().unwrap();
+            s.cfg.easytier.network_name = imported.network_name;
+            s.cfg.easytier.secret = imported.secret;
+            s.cfg.easytier.peers = imported.peers;
+            s.cfg.easytier.ipv4.clear(); // DHCP: old static IP may clash
+            if s.cfg.tokens.is_empty() {
+                s.cfg.tokens.push(TokenEntry { name: "pairing".into(),
+                    token: gen_token(), scope: "read".into() });
+            }
+            s.save_to_disk();
+            s.log(format!("imported pairing code, joined network {net}"));
+            self.pair_code = pairing_code(&s);
+        }
+        self.import_code.clear();
+        self.status = match start_easytier(&self.sh) {
+            Ok(_) => format!("已导入并加入网络 {net}，组网中。复制本机配对码发给 Muse，它就能连这台"),
+            Err(e) => format!("已导入网络 {net}，启动失败: {e}"),
         };
     }
 }
@@ -1435,6 +1519,30 @@ impl eframe::App for App {
                             if running { stop_easytier(&self.sh); self.status.clear(); }
                             else { self.one_click_start(); }
                         }
+                    });
+                    // import pairing code: join another machine's network
+                    ui.add_space(14.0);
+                    egui::Frame::none().fill(light).rounding(14.0)
+                        .stroke(egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(0xe2, 0xe5, 0xf0)))
+                        .inner_margin(egui::Margin::same(16.0)).show(ui, |ui| {
+                        ui.label(egui::RichText::new("导入配对码").size(15.0).strong());
+                        ui.add_space(2.0);
+                        ui.label(egui::RichText::new(
+                            "多台电脑同网：粘贴另一台的配对码，加入它的网络（本机 Token 不变）")
+                            .size(12.0).weak());
+                        ui.add_space(8.0);
+                        ui.horizontal(|ui| {
+                            let btn_w = 110.0;
+                            ui.add(egui::TextEdit::singleline(&mut self.import_code)
+                                .hint_text("粘贴 EasyMuse://pair/...")
+                                .desired_width((ui.available_width() - btn_w - 8.0).max(80.0)));
+                            let b = egui::Button::new(egui::RichText::new("导入并加入")
+                                .size(14.0).color(egui::Color32::WHITE))
+                                .fill(blue).rounding(10.0).min_size(egui::vec2(btn_w, 36.0));
+                            if ui.add_enabled(!self.import_code.trim().is_empty(), b).clicked() {
+                                self.import_pairing();
+                            }
+                        });
                     });
                     match &upd_state {
                         UpdateState::Checking => { ui.add_space(8.0);
@@ -1976,6 +2084,7 @@ fn main() {
         sh: shared, tab: 0, new_token_name: String::new(), last_token: String::new(),
         proxy_name: String::new(), proxy_port: String::new(),
         proxy_target: "127.0.0.1:".into(), status: String::new(), pair_code: String::new(),
+        import_code: String::new(),
         upd, upd_dismissed: false,
         peers: Arc::new(Mutex::new(Ok(vec![]))), peers_at: None,
         #[cfg(windows)] _tray: None,
@@ -2088,6 +2197,23 @@ mod tests {
         assert!(t.contains(DEFAULT_PEER));
         assert!(t.contains("tcp://0.0.0.0:11010"));
         assert!(t.contains("[flags]\ndev_name = \"EM_net\""));
+    }
+
+    #[test]
+    fn pairing_import_parse() {
+        let v = serde_json::json!({"v":1,"app":"EasyMuse",
+            "network_name":"muse-abcdef123456","secret":"s3cret",
+            "peers":"tcp://public.easymuse.cn:11010","token":"tok","port":27185});
+        let code = format!("EasyMuse://pair/{}", b64url_encode(v.to_string().as_bytes()));
+        let p = parse_pairing_code(&code).unwrap();
+        assert_eq!(p.network_name, "muse-abcdef123456");
+        assert_eq!(p.secret, "s3cret");
+        // pasted with surrounding chat text
+        let p2 = parse_pairing_code(&format!("配对码是 {code} 你加入吧")).unwrap();
+        assert_eq!(p2.network_name, "muse-abcdef123456");
+        assert!(parse_pairing_code("hello").is_err());
+        assert!(parse_pairing_code("EasyMuse://pair/!!!").is_err());
+        assert!(parse_pairing_code("EasyMuse://pair/aGVsbG8").is_err()); // not JSON
     }
 
     #[test]
