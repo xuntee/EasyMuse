@@ -1,5 +1,15 @@
 # changelog
 
+## 未发布 (2027-01-01) 图标统一与签名准备
+
+- 图标统一：exe 资源、托盘、窗口共用蓝色同步箭头图标（原有）；
+  从 EasyMuse.ico 提取 256px logo.png，官网页眉 logo 与 favicon、
+  GitHub README 头图统一使用同一图标，删官网字母 E 占位 logo。
+- SignPath 免费开源签名核查：方向可行但暂不直接申请——需先补
+  GitHub Actions 可验证构建、第三方许可声明、MFA、项目声誉积累；
+  差距清单与申请流程见 docs/signing.md。官网/README 已加
+  Code signing policy 章节与隐私声明（当前未签名如实标注）。
+
 ## 未发布 (2027-01-01) 开源脱敏与双语 README
 
 - 全历史敏感信息扫描：无 Token/密钥/配对码/个人邮箱入仓（配对凭据文件在 .gitignore，从未被跟踪）；清理文档中的示例网络名、服务器主机名、社区节点 IP 与个人称呼。

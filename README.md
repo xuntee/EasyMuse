@@ -1,3 +1,5 @@
+<p align="center"><img src="assets/logo.png" width="128" alt="EasyMuse"></p>
+
 # EasyMuse.cn
 
 [中文](#中文) · [English](#english) · [Website / 官网](https://easymuse.cn) · [Releases](https://github.com/xuntee/EasyMuse/releases)
@@ -83,3 +85,14 @@ Binaries under assets/ are not in git. Before rebuilding, fetch easytier-core / 
 ## License
 
 MIT
+
+
+## Code signing policy
+
+当前版本未签名。项目已开源（MIT），正在按 SignPath Foundation 免费开源签名条件准备申请，申请材料与差距清单见 [docs/signing.md](docs/signing.md)；获批前请校验 SHA256 并审查源码。
+
+- Committers and reviewers: [xuntee](https://github.com/xuntee)
+- Approvers: [xuntee](https://github.com/xuntee)
+- Privacy policy: This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it.
+
+Currently unsigned. The MIT-licensed project is preparing an application under the SignPath Foundation free open-source signing program; see [docs/signing.md](docs/signing.md) for the application checklist and gaps. Until approved, verify SHA256 and review the source before running.

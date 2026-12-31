@@ -1,10 +1,11 @@
 <!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" type="image/png" href="logo.png">
 <title>EasyMuse.cn — 让 Muse 直接操作你的电脑</title>
 <style>
 *{box-sizing:border-box}body{margin:0;font-family:system-ui,"Microsoft YaHei",sans-serif;color:#14172e;background:linear-gradient(180deg,#eef1ff 0,#f8f9fd 420px,#fff 100%)}
 .wrap{max-width:960px;margin:0 auto;padding:72px 24px 56px;text-align:center}
-.logo{width:84px;height:84px;margin:0 auto 22px;border-radius:22px;background:linear-gradient(135deg,#4a5fd6,#7b8cff);display:flex;align-items:center;justify-content:center;color:#fff;font-size:42px;font-weight:800;box-shadow:0 16px 36px rgba(74,95,214,.35)}
+.logo{width:96px;height:96px;margin:0 auto 22px;display:block;filter:drop-shadow(0 16px 28px rgba(74,95,214,.35))}
 h1{font-size:56px;margin:0;letter-spacing:-1px}
 .sub{font-size:20px;color:#5a5f7a;margin:16px auto 36px;max-width:640px;line-height:1.6}
 .btn{display:inline-block;background:#4a5fd6;color:#fff;padding:16px 36px;border-radius:14px;text-decoration:none;font-size:18px;font-weight:600;margin:6px;box-shadow:0 10px 24px rgba(74,95,214,.3)}
@@ -25,7 +26,7 @@ h1{font-size:56px;margin:0;letter-spacing:-1px}
 footer{color:#8a8fa8;font-size:13px;margin-top:44px;line-height:1.8}
 @media(max-width:720px){h1{font-size:40px}.steps{grid-template-columns:1fr}}
 </style></head><body><div class="wrap">
-<div class="logo">E</div>
+<img class="logo" src="logo.png" alt="EasyMuse">
 <h1>EasyMuse.cn</h1>
 <p class="sub">让 Muse 直接读写你的文件、执行命令、访问本地服务。<br>一个小工具，一键组网。</p>
 <a class="btn" href="downloads/EasyMuse-v0.5.1.exe">下载 Windows 版</a>
@@ -51,5 +52,8 @@ Linux <code>bce78e483781545b42b44f0caf292f3a7e59cec742ada57496b224c5999299c2</co
 <li>自动更新只从本站下载、校验 SHA256，弹窗确认后才替换重启。配置在 %APPDATA%\EasyMuse。</li>
 <li><b>配对码含网络密钥与 Token，等于凭据</b>，不要发公开渠道；发过就作废重生成（设置里删旧 Token、清空网络密钥，重新一键开局）。</li>
 </ul></div>
+<div class="sec"><h2>Code signing policy</h2>
+<p>当前版本未签名。项目已开源（MIT），正在按 SignPath Foundation 免费开源签名条件准备申请；获批前请校验 SHA256 并审查源码。隐私：本程序不会把信息传输到用户未指定的网络系统；组网与 API 流量只去往用户配对的设备，公共节点只做发现、不转发数据。</p>
+<p>Currently unsigned. The MIT-licensed project is preparing an application under the SignPath Foundation free open-source signing program; until approved, verify SHA256 and review the source. Privacy: this program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it.</p></div>
 <footer>EasyMuse.cn v0.5.1 · 内置 EasyTier 组网 · Token 鉴权 · 配置在 %APPDATA%\EasyMuse</footer>
 </div></body></html>
