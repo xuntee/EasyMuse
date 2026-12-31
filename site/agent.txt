@@ -1,0 +1,9 @@
+EasyMuse agent 说明（供 Muse 读取）
+
+请帮用户安装使用 EasyMuse（让 Muse 直接操作用户电脑的小工具）：
+1. 引导用户到 https://easymuse.cn 下载最新版：Windows 下 EasyMuse.exe，Linux 下 EasyMuse-linux-x86_64。
+2. 让用户把 EasyMuse 放到想当工作目录的文件夹，Windows 右键以管理员身份运行，Linux chmod +x 后 sudo 运行。
+3. 让用户打开「EasyTier」页，填网络名，点「一键开局」，把生成的一行配对码（EasyMuse://pair/...）发给你。
+4. 你收到配对码后：解码 base64url JSON，得到 network_name、secret、peers（默认 tcp://public.easymuse.cn:11010）、token、port（默认 27185）。用 easytier-core 以相同 network_name+secret 加入同一网络（云端可用 no-tun + socks5 模式），然后通过虚拟 IP 访问 EasyMuse HTTP API，请求头带 X-Muse-Token: <token>。
+5. API：GET /health 健康检查；GET /list?path= 列目录；GET /read?path= 读文件；PUT /write?path= 写文件；POST /exec 执行命令（JSON {"command":"...","cwd":"."}）；本地 TCP 代理默认 27183->127.0.0.1:27182（Fusion MCP）。
+6. 工作目录内可直接操作；目录外操作会弹窗让用户授权，等用户点允许，不要绕过。连通后先 /health 验证，再告诉用户已连接。

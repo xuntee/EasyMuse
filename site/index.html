@@ -14,14 +14,7 @@
 <li>Muse 加入同一网络后，就能直接发文件到你桌面、读写工作目录、执行命令、代理本地 MCP。工作目录外的操作会弹窗让你授权，可记住。</li></ol>
 <p>公共组网节点：<code>public.easymuse.cn:11010</code>（优先 P2P/TCP 打洞直连，打不通走中继）。</p></div>
 <div class="card"><h2>发给 Muse 的说明（一键复制）</h2>
-<p>把下面这段复制发给你的 Muse，它就知道怎么引导你安装使用：</p>
-<button onclick="navigator.clipboard.writeText(document.getElementById('agent').innerText).then(()=>this.innerText='已复制 ✓')">一键复制 agent 说明</button>
-<pre id="agent">请帮我安装使用 EasyMuse（让 Muse 直接操作我电脑的小工具）：
-1. 引导我到 https://easymuse.cn 下载最新版：Windows 下 EasyMuse.exe，Linux 下 EasyMuse-linux-x86_64。
-2. 让我把 EasyMuse 放到想当工作目录的文件夹，Windows 右键以管理员身份运行，Linux chmod +x 后 sudo 运行。
-3. 让我打开「EasyTier」页，填网络名，点「一键开局」，把生成的一行配对码（EasyMuse://pair/...）发给你。
-4. 你收到配对码后：解码 base64url JSON，得到 network_name、secret、peers（默认 tcp://public.easymuse.cn:11010）、token、port（默认 27185）。用 easytier-core 以相同 network_name+secret 加入同一网络（云端可用 no-tun + socks5 模式），然后通过虚拟 IP 访问 EasyMuse HTTP API，请求头带 X-Muse-Token: &lt;token&gt;。
-5. API：GET /health 健康检查；GET /list?path= 列目录；GET /read?path= 读文件；PUT /write?path= 写文件；POST /exec 执行命令（JSON {"command":"...","cwd":"."}）；本地 TCP 代理默认 27183-&gt;127.0.0.1:27182（Fusion MCP）。
-6. 工作目录内可直接操作；目录外操作会弹窗让我授权，你等我点允许，不要绕过。连通后先 /health 验证，再告诉我已连接。</pre></div>
+<button onclick="navigator.clipboard.writeText(document.getElementById('agent').innerText).then(()=>this.innerText='已复制 ✓')">一键复制</button>
+<pre id="agent">访问 https://easymuse.cn 下载并根据提示操作</pre></div>
 <p class="ver">EasyMuse v0.3.1 · Rust + egui · 内置 easytier-core 全量核心（支持 TCP 打洞） · Token 鉴权</p>
 </body></html>
