@@ -27,7 +27,63 @@ fn scope_rank(scope: &str) -> u8 { match scope { "read" => 1, "write" => 2, "con
 fn scope_label(scope: &str) -> &'static str {
     match scope { "read" => "只读", "write" => "读写", "control" => "电脑控制(截屏+键鼠)", _ => "执行(完全控制)" } }
 #[derive(Clone, Serialize, Deserialize)]
-struct Rule { prefix: String, op: String } // op: read|write|exec|any
+struct Rule { prefix: String, op: String } // op: file(read+write)|exec; legacy read|write|any
+/// Does a remembered rule op cover a requested op? File rules cover
+/// read AND write (authorizing a directory once must not re-prompt for
+/// every file / for the other direction); exec stays separate so a
+/// file authorization never silently grants command execution.
+/// Legacy "any" keeps its old meaning (everything).
+fn rule_covers(rule_op: &str, op: &str) -> bool {
+    match rule_op {
+        "any" => true,
+        "file" => op == "read" || op == "write",
+        other => other == op,
+    }
+}
+fn rule_op_label(op: &str) -> &'static str {
+    match op {
+        "file" => "读写（含子目录和文件）",
+        "exec" => "在此目录执行命令",
+        "read" => "只读（含子目录和文件）",
+        "write" => "写入（含子目录和文件）",
+        _ => "全部（含执行）",
+    }
+}
+/// Directory a remembered rule should cover for a requested path: the
+/// path itself when it is a directory, otherwise its parent directory.
+/// Remembering the exact file made every sibling file prompt again.
+fn rule_dir_for(path: &Path) -> PathBuf {
+    if path.is_dir() { path.to_path_buf() }
+    else { path.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| path.to_path_buf()) }
+}
+/// Normalize remembered rules: file prefixes widen to their parent
+/// directory, read/write merge into one file rule, duplicates and
+/// rules subsumed by a broader directory rule are dropped. Applied on
+/// startup (upgrades old per-file rules in place) and when adding.
+fn normalize_rules(rules: Vec<Rule>) -> Vec<Rule> {
+    let mut out: Vec<Rule> = vec![];
+    for r in rules {
+        let op = match r.op.as_str() {
+            "read" | "write" | "file" => "file",
+            "exec" => "exec",
+            _ => "any",
+        }.to_string();
+        let prefix = rule_dir_for(&canonical(Path::new(&r.prefix)))
+            .to_string_lossy().to_string();
+        if !out.iter().any(|x| x.op == op && x.prefix == prefix) {
+            out.push(Rule { prefix, op });
+        }
+    }
+    // Drop rules fully covered by another (broader/equal dir, wider op).
+    let keep: Vec<bool> = out.iter().enumerate().map(|(i, r)| {
+        !out.iter().enumerate().any(|(j, o)| {
+            i != j && Path::new(&r.prefix).starts_with(Path::new(&o.prefix))
+                && (o.op == "any" || o.op == r.op)
+                && (o.prefix != r.prefix || j < i)
+        })
+    }).collect();
+    out.into_iter().zip(keep).filter(|(_, k)| *k).map(|(r, _)| r).collect()
+}
 #[derive(Clone, Serialize, Deserialize)]
 struct ProxyCfg { name: String, listen_port: u16, target: String }
 #[derive(Clone, Serialize, Deserialize, Default)]
@@ -260,7 +316,7 @@ fn authorize(sh: &Sh, op: &str, path: &Path, detail: &str) -> bool {
         }
         if inside_workdir(&s, path) { return true; }
         let pstr = path.to_string_lossy().to_string();
-        if s.cfg.rules.iter().any(|r| (r.op == op || r.op == "any")
+        if s.cfg.rules.iter().any(|r| rule_covers(&r.op, op)
             && path.starts_with(canonical(Path::new(&r.prefix)))) {
             return true;
         }
@@ -1774,6 +1830,11 @@ impl eframe::App for App {
         for (id, op, path, detail) in pending_info {
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
             let mut decision: Option<Option<bool>> = None; // Some(Some(remember)) allow, Some(None) deny
+            // Remembering covers the whole directory (incl. subfiles,
+            // read+write), not just this one file/op -- otherwise syncing
+            // a folder prompts once per file.
+            let remember_dir = rule_dir_for(Path::new(&path));
+            let remember_op = if op == "exec" { "exec" } else { "file" };
             egui::Window::new(format!("授权请求 #{id}"))
                 .collapsible(false).resizable(false)
                 .show(ctx, |ui| {
@@ -1781,9 +1842,11 @@ impl eframe::App for App {
                     ui.label(format!("路径: {path}"));
                     if !detail.is_empty() && detail != path { ui.label(format!("详情: {detail}")); }
                     ui.label("此路径在工作目录外。");
+                    ui.label(format!("记住后授权目录: {}（{}），子文件不再弹。",
+                        remember_dir.display(), rule_op_label(remember_op)));
                     ui.horizontal(|ui| {
                         if ui.button("允许一次").clicked() { decision = Some(Some(false)); }
-                        if ui.button("允许并记住").clicked() { decision = Some(Some(true)); }
+                        if ui.button("允许并记住此目录").clicked() { decision = Some(Some(true)); }
                         if ui.button("拒绝").clicked() { decision = Some(None); }
                     });
                 });
@@ -1794,8 +1857,32 @@ impl eframe::App for App {
                     match d {
                         Some(remember) => {
                             if remember {
-                                s.cfg.rules.push(Rule { prefix: req.path.clone(), op: req.op.clone() });
+                                let dir = rule_dir_for(Path::new(&req.path));
+                                let rop = if req.op == "exec" { "exec" } else { "file" };
+                                s.cfg.rules.push(Rule {
+                                    prefix: dir.to_string_lossy().to_string(),
+                                    op: rop.into() });
+                                s.cfg.rules = normalize_rules(std::mem::take(&mut s.cfg.rules));
                                 s.save_to_disk();
+                                s.log(format!("AUTH remembered dir {} ({})",
+                                    dir.display(), rule_op_label(rop)));
+                                // Release other queued requests this rule
+                                // now covers instead of popping each one.
+                                let rules = s.cfg.rules.clone();
+                                let mut i = 0;
+                                while i < s.pending.len() {
+                                    let p = &s.pending[i];
+                                    let covered = rules.iter().any(|r|
+                                        rule_covers(&r.op, &p.op)
+                                        && Path::new(&p.path).starts_with(
+                                            canonical(Path::new(&r.prefix))));
+                                    if covered {
+                                        let p = s.pending.remove(i);
+                                        s.log(format!("AUTH auto-allowed by dir rule {} {}",
+                                            p.op, p.path));
+                                        let _ = p.reply.send(true);
+                                    } else { i += 1; }
+                                }
                             }
                             let _ = req.reply.send(true);
                         }
@@ -2262,11 +2349,11 @@ impl eframe::App for App {
                         s.cfg.rules.iter().map(|r| (r.op.clone(), r.prefix.clone())).collect()
                     };
                     if rules.is_empty() {
-                        setting_row(ui, "无", "目录外操作会弹窗让你授权，可记住", |_ui| {});
+                        setting_row(ui, "无", "目录外操作会弹窗让你授权，可按目录记住（含子文件）", |_ui| {});
                     }
                     let mut delr: Option<usize> = None;
                     for (i, (op, prefix)) in rules.iter().enumerate() {
-                        setting_row(ui, prefix, &format!("操作: {op}"), |ui| {
+                        setting_row(ui, prefix, rule_op_label(op), |ui| {
                             if ui.button("删除").clicked() { delr = Some(i); }
                         });
                     }
@@ -2632,6 +2719,17 @@ fn main() {
     let mut cfg: Config = std::fs::read_to_string(&cfg_path).ok()
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_default();
+    // Upgrade old per-file / per-op remembered rules to per-directory
+    // file rules so already-authorized folders stop prompting per file.
+    let normalized = normalize_rules(cfg.rules.clone());
+    if normalized.len() != cfg.rules.len()
+        || normalized.iter().zip(&cfg.rules)
+            .any(|(a, b)| a.prefix != b.prefix || a.op != b.op) {
+        cfg.rules = normalized;
+        if let Ok(s) = serde_json::to_string_pretty(&cfg) {
+            let _ = std::fs::write(&cfg_path, s);
+        }
+    }
     // CLI overrides (testing)
     for w in args.windows(2) {
         match w[0].as_str() {
@@ -2871,5 +2969,35 @@ mod tests {
                    ("old-pc".into(), "未知系统".into()));
         // a bracketed name that is not an OS tag stays untouched
         assert_eq!(peer_name_os(&mk("pc [office]", "p2p")).0, "pc [office]");
+    }
+
+    #[test]
+    fn dir_rule_covers_subfiles() {
+        // file rule = read+write, never exec; exec rule = exec only
+        assert!(rule_covers("file", "read") && rule_covers("file", "write"));
+        assert!(!rule_covers("file", "exec"));
+        assert!(rule_covers("exec", "exec") && !rule_covers("exec", "write"));
+        assert!(rule_covers("any", "exec")); // legacy meaning kept
+        // remembering a file covers its directory; a directory itself
+        let base = std::env::temp_dir().join("easymuse-rule-test");
+        let sub = base.join("scripts").join("lib");
+        std::fs::create_dir_all(&sub).unwrap();
+        let f = sub.join("feeders.js");
+        std::fs::write(&f, b"x").unwrap();
+        assert_eq!(rule_dir_for(&f), sub);
+        assert_eq!(rule_dir_for(&base.join("scripts")), base.join("scripts"));
+        // old per-file/per-op rules merge into one directory file rule,
+        // subsumed rules drop, exec stays separate
+        let rules = normalize_rules(vec![
+            Rule { prefix: base.join("scripts").to_string_lossy().into(), op: "read".into() },
+            Rule { prefix: f.to_string_lossy().into(), op: "write".into() },
+            Rule { prefix: sub.join("core.js").to_string_lossy().into(), op: "write".into() },
+            Rule { prefix: base.join("scripts").to_string_lossy().into(), op: "exec".into() },
+        ]);
+        assert_eq!(rules.len(), 2);
+        assert!(rules.iter().any(|r| r.op == "file"
+            && Path::new(&r.prefix) == canonical(&base.join("scripts"))));
+        assert!(rules.iter().any(|r| r.op == "exec"));
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
