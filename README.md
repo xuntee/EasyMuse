@@ -36,9 +36,13 @@ Muse 连虚拟 IP 的 27183 就等于连你本机 27182，其它只支持本地�
 
 ## 配置
 
-程序同目录 `EasyMuse.json`：端口（默认 27185）、工作目录（空=程序目录）、
-Token 列表、已记住授权规则、代理列表、EasyTier 网络名/密钥/节点。
-GUI 里改的都会存这里。
+统一配置目录（不在运行目录）：Windows `%APPDATA%\EasyMuse`、
+Linux `~/.config/easymuse`。`EasyMuse.json`（端口默认 27185、工作目录
+空=程序目录、Token、授权规则、代理、EasyTier 网络名/密钥/节点）、
+`bin/`（释放的 easytier-core）、`updates/`（自动下载的新版）都在里面。
+旧版运行目录的 EasyMuse.json 首次启动自动迁移。
+启动自动检查更新（easymuse.cn/version.json），有新版自动下载校验，
+弹窗确认后自动重启到新版。
 
 ## EasyTier 集成方式说明
 
@@ -46,7 +50,7 @@ v0.3.1 起内嵌官方全量 `easytier-core`（v2.7.2，支持 TCP 打洞；mini
 编译期裁掉 TCP 打洞，云端 UDP 又被拦，UDP 打洞走不通，故换回全量
 试 TCP 打洞直连）+ `wintun.dll`，XZ 压缩嵌入单文件
 （Windows 约 10.5MB，Linux 约 12.8MB），启动组网时解压释放到
-`.EasyMuse-bin/` 并生成 TOML 配置拉起。assets/ 二进制不入 git，
+配置目录 `bin/` 并生成 TOML 配置拉起。assets/ 二进制不入 git，
 重编前从官方 EasyTier release 放回 assets/（easytier-core.exe /
 easytier-core-linux / wintun.dll）并跑 `tools/pack-assets.py`，
 交叉编译用 `tools/build-windows.sh`。

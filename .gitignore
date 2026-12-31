@@ -11,3 +11,5 @@ site/downloads/
 assets/easytier-mini-linux
 assets/*.xz
 assets/easytier-core-linux
+assets/easytier-cli.exe
+assets/easytier-cli-linux

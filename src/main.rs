@@ -58,6 +58,7 @@ struct AuthReq {
 struct Shared {
     cfg: Config,
     cfg_path: PathBuf,
+    cfg_dir: PathBuf,
     exe_dir: PathBuf,
     pending: Vec<AuthReq>,
     next_id: u64,
@@ -74,20 +75,22 @@ impl Shared {
         else { PathBuf::from(self.cfg.workdir.trim()) }
     }
     fn save_to_disk(&self) {
+        if let Some(parent) = self.cfg_path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
         if let Ok(s) = serde_json::to_string_pretty(&self.cfg) {
             let _ = std::fs::write(&self.cfg_path, s);
         }
     }
     fn log(&mut self, msg: String) {
         self.log.push(msg);
-        if self.log.len() > 200 { self.log.drain(0..50); }
+        if self.log.len() > 500 { self.log.drain(0..100); }
     }
 }
 type Sh = Arc<Mutex<Shared>>;
 
 // EasyTier core embedded XZ-compressed into the single exe (Windows build).
-// Decompressed and released to
-// <exe_dir>/.EasyMuse-bin/ on first start. Source: official v2.7.2 release,
+// Decompressed and released to <config_dir>/bin/ on first start. Source: official v2.7.2 release,
 // sha256 recorded in docs/changelog.md. Linux build keeps empty (sidecar path
 // still works for local testing).
 // Official easytier-core v2.7.2 FULL build (v0.3.1: back from mini to
@@ -103,6 +106,16 @@ const ET_CORE_XZ: &[u8] = include_bytes!("../assets/easytier-core.exe.xz");
 const ET_CORE_XZ: &[u8] = include_bytes!("../assets/easytier-core-linux.xz");
 #[cfg(not(any(windows, target_os = "linux")))]
 const ET_CORE_XZ: &[u8] = &[];
+#[cfg(windows)]
+const ET_CLI_XZ: &[u8] = include_bytes!("../assets/easytier-cli.exe.xz");
+#[cfg(target_os = "linux")]
+const ET_CLI_XZ: &[u8] = include_bytes!("../assets/easytier-cli-linux.xz");
+#[cfg(not(any(windows, target_os = "linux")))]
+const ET_CLI_XZ: &[u8] = &[];
+#[cfg(windows)]
+const ET_CLI_RAW_LEN: u64 = 6489600;
+#[cfg(not(windows))]
+const ET_CLI_RAW_LEN: u64 = 2407496;
 #[cfg(windows)]
 const ET_WINTUN_XZ: &[u8] = include_bytes!("../assets/wintun.dll.xz");
 #[cfg(not(windows))]
@@ -407,10 +420,13 @@ fn start_server(sh: &Sh) {
                     s.bind_ips = ips.clone();
                 }
             }
+            let has_vip = ips.iter().any(|i| !i.is_loopback());
             for ip in ips {
                 if bound.insert(ip) { serve_on(&shw, ip); }
             }
-            std::thread::sleep(Duration::from_secs(3));
+            // ipconfig spawn is not free: scan fast only while waiting
+            // for the TUN IP, slow once bound (was fixed 3s forever).
+            std::thread::sleep(Duration::from_secs(if has_vip { 15 } else { 3 }));
         }
     });
 }
@@ -514,13 +530,15 @@ fn ensure_easytier(shared: &Shared) -> Result<PathBuf, String> {
         if exe.exists() { return Ok(exe); }
         return Err("embedded EasyTier not in this build and no easytier-core.exe beside EasyMuse.exe".into());
     }
-    let dir = shared.exe_dir.join(".EasyMuse-bin");
+    let dir = shared.cfg_dir.join("bin");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     #[cfg(windows)]
     let files: &[(&str, &[u8], u64)] = &[("easytier-core.exe", ET_CORE_XZ, ET_CORE_RAW_LEN),
+                                ("easytier-cli.exe", ET_CLI_XZ, ET_CLI_RAW_LEN),
                                 ("wintun.dll", ET_WINTUN_XZ, ET_WINTUN_RAW_LEN)];
     #[cfg(not(windows))]
-    let files: &[(&str, &[u8], u64)] = &[("easytier-core", ET_CORE_XZ, ET_CORE_RAW_LEN)];
+    let files: &[(&str, &[u8], u64)] = &[("easytier-core", ET_CORE_XZ, ET_CORE_RAW_LEN),
+                                ("easytier-cli", ET_CLI_XZ, ET_CLI_RAW_LEN)];
     for (name, xz, raw_len) in files.iter().copied() {
         let path = dir.join(name);
         let stale = std::fs::metadata(&path).map(|m| m.len() != raw_len).unwrap_or(true);
@@ -540,19 +558,239 @@ fn ensure_easytier(shared: &Shared) -> Result<PathBuf, String> {
     #[cfg(not(windows))]
     { let p = dir.join("easytier-core");
       #[cfg(unix)] { use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)); }
+        let _ = std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755));
+        let _ = std::fs::set_permissions(dir.join("easytier-cli"),
+            std::fs::Permissions::from_mode(0o755)); }
       Ok(p) }
 }
 
 fn is_admin() -> bool {
+    // Cached: this used to spawn `net session` on every GUI frame
+    // (home page), which made switching to home visibly laggy.
+    static ADMIN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ADMIN.get_or_init(|| {
+        #[cfg(windows)]
+        {
+            no_window(Command::new("net").arg("session"))
+                .stdout(Stdio::null()).stderr(Stdio::null())
+                .status().map(|s| s.success()).unwrap_or(false)
+        }
+        #[cfg(not(windows))]
+        { true }
+    })
+}
+
+
+/// Unified config directory (v0.5.0, user spec: config must not live in
+/// the run directory): Windows %APPDATA%\EasyMuse, Linux
+/// $XDG_CONFIG_HOME/easymuse or ~/.config/easymuse. Holds EasyMuse.json,
+/// bin/ (released easytier-core + wintun) and updates/ (downloaded builds).
+/// Workdir default stays the exe directory -- that is where Muse works,
+/// separate from where EasyMuse keeps its own config.
+fn config_dir() -> PathBuf {
     #[cfg(windows)]
     {
-        no_window(Command::new("net").arg("session"))
-            .stdout(Stdio::null()).stderr(Stdio::null())
-            .status().map(|s| s.success()).unwrap_or(false)
+        if let Some(appdata) = std::env::var_os("APPDATA") {
+            return PathBuf::from(appdata).join("EasyMuse");
+        }
     }
     #[cfg(not(windows))]
-    { true }
+    {
+        if let Some(x) = std::env::var_os("XDG_CONFIG_HOME") {
+            if !x.is_empty() { return PathBuf::from(x).join("easymuse"); }
+        }
+        if let Some(home) = std::env::var_os("HOME") {
+            return PathBuf::from(home).join(".config").join("easymuse");
+        }
+    }
+    PathBuf::from(".easymuse-config")
+}
+
+// ---------------- auto update (v0.5.0) ----------------
+// Flow (user spec): check -> auto download -> confirm -> auto restart.
+// Manifest https://easymuse.cn/version.json:
+// {"version":"0.5.0","windows":{"url":...,"sha256":...,"size":...},
+//  "linux":{...}}
+// HTTPS via system curl (built into Windows 10+/Linux); no TLS stack
+// linked into the exe. Downloaded build is sha256-verified before the
+// restart prompt; replacing the exe happens only after user confirms.
+const UPDATE_MANIFEST: &str = "https://easymuse.cn/version.json";
+#[derive(Clone)]
+struct UpdateInfo { version: String, url: String, sha256: String, size: u64 }
+#[derive(Clone)]
+enum UpdateState {
+    Idle,
+    Checking,
+    UpToDate,
+    Downloading(String),          // version being downloaded
+    Ready(UpdateInfo, PathBuf),   // downloaded + verified, awaiting confirm
+    Error(String),
+}
+type Upd = Arc<Mutex<UpdateState>>;
+
+fn version_newer(remote: &str, local: &str) -> bool {
+    let parse = |v: &str| v.trim().trim_start_matches('v').split('.')
+        .map(|x| x.parse::<u64>().unwrap_or(0)).collect::<Vec<_>>();
+    let (r, l) = (parse(remote), parse(local));
+    for i in 0..r.len().max(l.len()) {
+        let (a, b) = (*r.get(i).unwrap_or(&0), *l.get(i).unwrap_or(&0));
+        if a != b { return a > b; }
+    }
+    false
+}
+
+fn curl_text(url: &str) -> Result<String, String> {
+    let out = no_window(&mut Command::new("curl"))
+        .args(["-fsSL", "--max-time", "20", url])
+        .output().map_err(|e| format!("curl: {e}"))?;
+    if !out.status.success() {
+        return Err(format!("curl {}: {}", out.status,
+                           String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).to_string())
+}
+
+/// Check manifest; if newer, download + verify automatically, then park
+/// in Ready for the GUI confirm dialog. Runs on a background thread.
+fn check_update(sh: &Sh, upd: &Upd) {
+    {
+        let mut u = upd.lock().unwrap();
+        if matches!(*u, UpdateState::Checking | UpdateState::Downloading(_)) { return; }
+        *u = UpdateState::Checking;
+    }
+    let fail = |upd: &Upd, sh: &Sh, msg: String| {
+        sh.lock().unwrap().log(format!("update check failed: {msg}"));
+        *upd.lock().unwrap() = UpdateState::Error(msg);
+    };
+    let text = match curl_text(UPDATE_MANIFEST) {
+        Ok(t) => t,
+        Err(e) => return fail(upd, sh, e),
+    };
+    let v: serde_json::Value = match serde_json::from_str(&text) {
+        Ok(v) => v,
+        Err(e) => return fail(upd, sh, format!("bad manifest: {e}")),
+    };
+    let version = v["version"].as_str().unwrap_or("").to_string();
+    if !version_newer(&version, env!("CARGO_PKG_VERSION")) {
+        sh.lock().unwrap().log(format!("update: already latest v{}", env!("CARGO_PKG_VERSION")));
+        *upd.lock().unwrap() = UpdateState::UpToDate;
+        return;
+    }
+    let key = if cfg!(windows) { "windows" } else { "linux" };
+    let info = UpdateInfo {
+        version: version.clone(),
+        url: v[key]["url"].as_str().unwrap_or("").to_string(),
+        sha256: v[key]["sha256"].as_str().unwrap_or("").to_ascii_lowercase(),
+        size: v[key]["size"].as_u64().unwrap_or(0),
+    };
+    if info.url.is_empty() { return fail(upd, sh, "manifest missing download url".into()); }
+    sh.lock().unwrap().log(format!("update: v{version} found, downloading {}", info.url));
+    *upd.lock().unwrap() = UpdateState::Downloading(version.clone());
+    let dir = sh.lock().unwrap().cfg_dir.join("updates");
+    if let Err(e) = std::fs::create_dir_all(&dir) {
+        return fail(upd, sh, e.to_string());
+    }
+    let fname = if cfg!(windows) { format!("EasyMuse-v{version}.exe") }
+                else { format!("EasyMuse-v{version}-linux-x86_64") };
+    let dest = dir.join(&fname);
+    let tmp = dir.join(format!("{fname}.part"));
+    let out = no_window(&mut Command::new("curl"))
+        .args(["-fL", "--max-time", "600", "-o"])
+        .arg(&tmp).arg(&info.url).output();
+    match out {
+        Ok(o) if o.status.success() => {}
+        Ok(o) => return fail(upd, sh, format!("download {}: {}", o.status,
+                             String::from_utf8_lossy(&o.stderr).trim())),
+        Err(e) => return fail(upd, sh, format!("curl: {e}")),
+    }
+    let data = match std::fs::read(&tmp) {
+        Ok(d) => d,
+        Err(e) => return fail(upd, sh, e.to_string()),
+    };
+    if info.size > 0 && data.len() as u64 != info.size {
+        return fail(upd, sh, format!("size mismatch {} != {}", data.len(), info.size));
+    }
+    if !info.sha256.is_empty() && sha256_hex(&data) != info.sha256 {
+        let _ = std::fs::remove_file(&tmp);
+        return fail(upd, sh, "sha256 mismatch, download discarded".into());
+    }
+    if let Err(e) = std::fs::rename(&tmp, &dest) {
+        return fail(upd, sh, e.to_string());
+    }
+    #[cfg(unix)]
+    { use std::os::unix::fs::PermissionsExt;
+      let _ = std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(0o755)); }
+    sh.lock().unwrap().log(format!("update: v{version} downloaded and verified, waiting confirm"));
+    *upd.lock().unwrap() = UpdateState::Ready(info, dest);
+}
+
+/// Replace current exe with the downloaded build and restart. Windows
+/// cannot overwrite a running exe, so rename self to .old first (cleaned
+/// up on next start), move new build in, spawn it, exit.
+fn apply_update(sh: &Sh, new_exe: &Path) -> Result<(), String> {
+    let cur = std::env::current_exe().map_err(|e| e.to_string())?;
+    stop_easytier(sh);
+    let old = cur.with_extension("old");
+    let _ = std::fs::remove_file(&old);
+    std::fs::rename(&cur, &old).map_err(|e| format!("rename current exe: {e}"))?;
+    if std::fs::rename(new_exe, &cur).is_err() {
+        // cross-volume: copy instead
+        if let Err(e) = std::fs::copy(new_exe, &cur) {
+            let _ = std::fs::rename(&old, &cur); // rollback
+            return Err(format!("install new exe: {e}"));
+        }
+    }
+    sh.lock().unwrap().log("update: restarting into new version".into());
+    no_window(&mut Command::new(&cur)).spawn().map_err(|e| e.to_string())?;
+    std::process::exit(0);
+}
+
+/// SHA-256 (FIPS 180-4), self-contained so no extra dependency is linked
+/// just to verify update downloads.
+fn sha256_hex(data: &[u8]) -> String {
+    const K: [u32; 64] = [
+        0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
+        0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
+        0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
+        0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
+        0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
+        0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
+        0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
+        0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2];
+    let mut h: [u32; 8] = [0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,
+                           0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19];
+    let bitlen = (data.len() as u64) * 8;
+    let mut msg = data.to_vec();
+    msg.push(0x80);
+    while msg.len() % 64 != 56 { msg.push(0); }
+    msg.extend_from_slice(&bitlen.to_be_bytes());
+    for chunk in msg.chunks(64) {
+        let mut w = [0u32; 64];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes([chunk[i*4], chunk[i*4+1], chunk[i*4+2], chunk[i*4+3]]);
+        }
+        for i in 16..64 {
+            let s0 = w[i-15].rotate_right(7) ^ w[i-15].rotate_right(18) ^ (w[i-15] >> 3);
+            let s1 = w[i-2].rotate_right(17) ^ w[i-2].rotate_right(19) ^ (w[i-2] >> 10);
+            w[i] = w[i-16].wrapping_add(s0).wrapping_add(w[i-7]).wrapping_add(s1);
+        }
+        let (mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh) =
+            (h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7]);
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let t1 = hh.wrapping_add(s1).wrapping_add(ch).wrapping_add(K[i]).wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let t2 = s0.wrapping_add(maj);
+            hh = g; g = f; f = e; e = d.wrapping_add(t1);
+            d = c; c = b; b = a; a = t1.wrapping_add(t2);
+        }
+        for (hi, v) in h.iter_mut().zip([a, b, c, d, e, f, g, hh]) {
+            *hi = hi.wrapping_add(v);
+        }
+    }
+    h.iter().map(|x| format!("{x:08x}")).collect()
 }
 
 // --- pairing code: one line, base64url(JSON{network,secret,peers,token,port})
@@ -596,6 +834,9 @@ fn easytier_toml(et: &EasyTierCfg) -> String {
         toml += &format!("ipv4 = {}\n", q(et.ipv4.trim()));
     }
     toml += "listeners = [\"tcp://0.0.0.0:11010\", \"udp://0.0.0.0:11010\"]\n";
+    // Local-only RPC portal so the 设备 page can query peers via the
+    // embedded easytier-cli (hostname/IP/latency/connection type).
+    toml += "rpc_portal = \"127.0.0.1:15888\"\n";
     toml += &format!("[network_identity]\nnetwork_name = {}\nnetwork_secret = {}\n",
                      q(et.network_name.trim()), q(et.secret.trim()));
     for peer in peers {
@@ -718,6 +959,59 @@ fn stop_easytier(sh: &Sh) {
     if let Some(mut c) = s.et_child.take() { let _ = c.kill(); s.log("EasyTier stopped".into()); }
 }
 
+
+// ---------------- peer / device list (v0.5.0) ----------------
+#[derive(Clone, Default)]
+struct PeerInfo {
+    hostname: String, ipv4: String, cost: String,
+    lat_ms: String, tunnel_proto: String, nat_type: String,
+}
+/// Query peers via embedded easytier-cli against the local RPC portal.
+/// Returns Err when EasyTier is not running / cli missing.
+fn query_peers(sh: &Sh) -> Result<Vec<PeerInfo>, String> {
+    let cli = {
+        let s = sh.lock().unwrap();
+        #[cfg(windows)] let name = "easytier-cli.exe";
+        #[cfg(not(windows))] let name = "easytier-cli";
+        let in_bin = s.cfg_dir.join("bin").join(name);
+        if in_bin.exists() { in_bin } else { s.exe_dir.join(name) }
+    };
+    if !cli.exists() {
+        // release embedded core+cli first (also covers upgrade installs)
+        let s = sh.lock().unwrap();
+        ensure_easytier(&s)?;
+        #[cfg(windows)] let name = "easytier-cli.exe";
+        #[cfg(not(windows))] let name = "easytier-cli";
+        return query_peers_with(&s.cfg_dir.join("bin").join(name));
+    }
+    query_peers_with(&cli)
+}
+fn query_peers_with(cli: &Path) -> Result<Vec<PeerInfo>, String> {
+    let out = no_window(&mut Command::new(cli))
+        .args(["-o", "json", "peer", "list"])
+        .output().map_err(|e| format!("easytier-cli: {e}"))?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+    }
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout)
+        .map_err(|e| format!("peer list parse: {e}"))?;
+    let get = |o: &serde_json::Value, k: &str| o[k].as_str().unwrap_or("").to_string();
+    Ok(v.as_array().cloned().unwrap_or_default().iter().map(|o| PeerInfo {
+        hostname: get(o, "hostname"), ipv4: get(o, "ipv4"), cost: get(o, "cost"),
+        lat_ms: get(o, "lat_ms"), tunnel_proto: get(o, "tunnel_proto"),
+        nat_type: get(o, "nat_type"),
+    }).collect())
+}
+fn conn_label(p: &PeerInfo) -> String {
+    match p.cost.as_str() {
+        "Local" => "本机".into(),
+        "p2p" if !p.tunnel_proto.is_empty() => format!("直连 {}", p.tunnel_proto.to_uppercase()),
+        "p2p" => "直连".into(),
+        c if c.starts_with("relay") => "中继".into(),
+        c => c.to_string(),
+    }
+}
+
 // ---------------- GUI ----------------
 // ---- settings list rows (v0.4.3, reference: clean list UI) ----
 // One setting per row: title + description on the left, value /
@@ -767,6 +1061,10 @@ struct App {
     proxy_target: String,
     status: String,
     pair_code: String,
+    upd: Upd,
+    upd_dismissed: bool,
+    peers: Arc<Mutex<Result<Vec<PeerInfo>, String>>>,
+    peers_at: Option<Instant>,
 #[cfg(windows)] _tray: Option<tray_icon::TrayIcon>,
 }
 impl App {
@@ -776,7 +1074,7 @@ impl App {
         {
             let mut s = self.sh.lock().unwrap();
             if s.cfg.easytier.network_name.trim().is_empty() {
-                s.cfg.easytier.network_name = format!("muse-{}", &gen_token()[..6]);
+                s.cfg.easytier.network_name = format!("muse-{}", &gen_token()[..12]);
             }
             if s.cfg.easytier.secret.trim().is_empty() {
                 s.cfg.easytier.secret = gen_token();
@@ -799,7 +1097,7 @@ impl App {
 }
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        ctx.request_repaint_after(Duration::from_millis(500));
+        ctx.request_repaint_after(Duration::from_millis(1000));
         // Tray events are handled via set_event_handler (see make_tray):
         // polling try_recv here never fires while the window is hidden,
         // because eframe stops calling update() and the loop sleeps.
@@ -850,6 +1148,8 @@ impl eframe::App for App {
         // ---- clean layout: left nav + big status circle (v0.4.0) ----
         let blue = egui::Color32::from_rgb(0x4a, 0x5f, 0xd6);
         let light = egui::Color32::from_rgb(0xf4, 0xf5, 0xfa);
+        // set_visuals every frame is wasted work; do it once.
+        static VISUALS_DONE: std::sync::Once = std::sync::Once::new();
         let mut visuals = egui::Visuals::light();
         // Input boxes: visible border + slightly grey fill so fields
         // don't blend into the white background (user screenshot).
@@ -859,19 +1159,20 @@ impl eframe::App for App {
             w.bg_stroke = egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(0x9a, 0xa0, 0xb8));
             w.rounding = egui::Rounding::same(6.0);
         }
-        ctx.set_visuals(visuals);
+        VISUALS_DONE.call_once(|| ctx.set_visuals(visuals));
         egui::SidePanel::left("nav").exact_width(76.0)
             .frame(egui::Frame::none().fill(light).inner_margin(egui::Margin::same(8.0)))
             .show(ctx, |ui| {
                 ui.add_space(10.0);
                 let show_log = self.sh.lock().unwrap().cfg.show_log;
-                if !show_log && self.tab == 2 { self.tab = 1; }
-                for (i, name) in [(0usize, "主页"), (1, "设置"), (2, "日志")] {
-                    if i == 2 && !show_log { continue; }
+                if !show_log && self.tab == 3 { self.tab = 2; }
+                for (i, name) in [(0usize, "主页"), (1, "设备"), (2, "设置"), (3, "日志")] {
+                    if i == 3 && !show_log { continue; }
                     let sel = self.tab == i;
                     let btn = egui::Button::new(
-                        egui::RichText::new(name).size(15.0)
-                            .color(if sel { blue } else { egui::Color32::DARK_GRAY }))
+                        { let t = egui::RichText::new(name).size(15.0)
+                            .color(if sel { blue } else { egui::Color32::DARK_GRAY });
+                          if sel { t.strong() } else { t } })
                         .fill(if sel { egui::Color32::from_rgb(0xdf, 0xe3, 0xfb) } else { egui::Color32::TRANSPARENT })
                         .rounding(12.0).min_size(egui::vec2(58.0, 52.0));
                     if ui.add(btn).clicked() { self.tab = i; }
@@ -885,14 +1186,50 @@ impl eframe::App for App {
             .frame(egui::Frame::none().fill(egui::Color32::WHITE)
                 .inner_margin(egui::Margin::same(20.0)))
             .show(ctx, |ui| {
+            // update ready: confirm -> replace exe + auto restart
+            let upd_state = self.upd.lock().unwrap().clone();
+            if let UpdateState::Ready(info, path) = &upd_state {
+                if !self.upd_dismissed {
+                    let mut act = 0; // 1 restart now, 2 later
+                    egui::Window::new("发现新版").collapsible(false).resizable(false)
+                        .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+                        .show(ctx, |ui| {
+                            ui.label(egui::RichText::new(format!(
+                                "EasyMuse v{} 已下载并校验完成。", info.version)).size(15.0));
+                            ui.label(egui::RichText::new(
+                                "确认后自动重启到新版，配置和组网信息保留。").size(13.0).weak());
+                            ui.add_space(8.0);
+                            ui.horizontal(|ui| {
+                                let b = egui::Button::new(egui::RichText::new("立即重启更新")
+                                    .size(15.0).color(egui::Color32::WHITE))
+                                    .fill(blue).rounding(8.0).min_size(egui::vec2(140.0, 38.0));
+                                if ui.add(b).clicked() { act = 1; }
+                                if ui.button("稍后").clicked() { act = 2; }
+                            });
+                        });
+                    if act == 1 {
+                        match apply_update(&self.sh, path) {
+                            Ok(_) => {}
+                            Err(e) => { self.status = format!("更新失败: {e}");
+                                        *self.upd.lock().unwrap() = UpdateState::Error(e); }
+                        }
+                    } else if act == 2 { self.upd_dismissed = true; }
+                }
+            }
             match self.tab {
                 0 => { egui::ScrollArea::vertical().show(ui, |ui| {
-                    let (running, vip, net, started) = {
+                    let (running, vip, net, started, home_port, home_et_error) = {
                         let s = self.sh.lock().unwrap();
                         let vip = s.bind_ips.iter()
                             .find(|i| !i.is_loopback()).map(|i| i.to_string());
+                        if self.pair_code.is_empty()
+                            && !s.cfg.easytier.network_name.trim().is_empty()
+                            && !s.cfg.easytier.secret.trim().is_empty() {
+                            self.pair_code = pairing_code(&s);
+                        }
                         (s.et_child.is_some(), vip,
-                         s.cfg.easytier.network_name.clone(), s.et_started_at)
+                         s.cfg.easytier.network_name.clone(), s.et_started_at,
+                         s.cfg.port, s.et_error.clone())
                     };
                     let connected = running && vip.is_some();
                     ui.vertical_centered(|ui| {
@@ -904,7 +1241,13 @@ impl eframe::App for App {
                         let col = if connected { blue }
                             else if running { egui::Color32::from_rgb(0xf0, 0xa0, 0x30) }
                             else { egui::Color32::from_rgb(0xb8, 0xbc, 0xc8) };
+                        ui.painter().circle_filled(c + egui::vec2(0.0, 6.0), 72.0,
+                            egui::Color32::from_rgba_unmultiplied(0x4a, 0x5f, 0xd6, 36));
+                        ui.painter().circle_stroke(c, 78.0, egui::Stroke::new(2.0_f32,
+                            egui::Color32::from_rgba_unmultiplied(0x4a, 0x5f, 0xd6, 60)));
                         ui.painter().circle_filled(c, 72.0, col);
+                        ui.painter().circle_filled(c + egui::vec2(-22.0, -26.0), 30.0,
+                            egui::Color32::from_rgba_unmultiplied(255, 255, 255, 28));
                         if running {
                             // pause bars
                             for dx in [-16.0f32, 16.0] {
@@ -940,6 +1283,7 @@ impl eframe::App for App {
                     });
                     // node card
                     egui::Frame::none().fill(light).rounding(14.0)
+                        .stroke(egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(0xe2, 0xe5, 0xf0)))
                         .inner_margin(egui::Margin::same(16.0)).show(ui, |ui| {
                         ui.label(egui::RichText::new("当前节点").size(13.0).weak());
                         ui.add_space(4.0);
@@ -954,16 +1298,9 @@ impl eframe::App for App {
                         ui.add_space(6.0);
                         ui.label(egui::RichText::new(format!(
                             "网络 {} · 端口 {}", if net.is_empty() { "未开局" } else { &net },
-                            self.sh.lock().unwrap().cfg.port)).size(13.0).weak());
+                            home_port)).size(13.0).weak());
                     });
                     ui.add_space(14.0);
-                    if self.pair_code.is_empty() {
-                        let s = self.sh.lock().unwrap();
-                        if !s.cfg.easytier.network_name.trim().is_empty()
-                            && !s.cfg.easytier.secret.trim().is_empty() {
-                            self.pair_code = pairing_code(&s);
-                        }
-                    }
                     ui.horizontal(|ui| {
                         let w = (ui.available_width() - 8.0) / 2.0;
                         let copy = egui::Button::new(
@@ -982,6 +1319,26 @@ impl eframe::App for App {
                             else { self.one_click_start(); }
                         }
                     });
+                    match &upd_state {
+                        UpdateState::Checking => { ui.add_space(8.0);
+                            ui.label(egui::RichText::new("正在检查更新…").size(13.0).weak()); }
+                        UpdateState::Downloading(v) => { ui.add_space(8.0);
+                            ui.label(egui::RichText::new(format!("正在下载新版 v{v}…"))
+                                .size(13.0).color(blue)); }
+                        UpdateState::Ready(info, path) if self.upd_dismissed => {
+                            ui.add_space(8.0);
+                            ui.horizontal(|ui| {
+                                ui.label(egui::RichText::new(format!(
+                                    "新版 v{} 已就绪", info.version)).size(13.0).color(blue));
+                                if ui.button("立即重启更新").clicked() {
+                                    if let Err(e) = apply_update(&self.sh, path) {
+                                        self.status = format!("更新失败: {e}");
+                                    }
+                                }
+                            });
+                        }
+                        _ => {}
+                    }
                     if !is_admin() {
                         ui.add_space(8.0);
                         egui::Frame::none().fill(egui::Color32::from_rgb(0xff, 0xf0, 0xe0))
@@ -990,7 +1347,7 @@ impl eframe::App for App {
                                 "当前不是管理员运行，虚拟网卡建不了。请退出后右键 EasyMuse.exe → 以管理员身份运行");
                         });
                     }
-                    let et_error = self.sh.lock().unwrap().et_error.clone();
+                    let et_error = home_et_error;
                     if !connected && !et_error.is_empty() {
                         ui.add_space(8.0);
                         ui.colored_label(egui::Color32::from_rgb(0xc0, 0x30, 0x30),
@@ -1002,6 +1359,91 @@ impl eframe::App for App {
                     }
                     }); }
                 1 => {
+                    // refresh peers every 3s on a background thread
+                    let stale = self.peers_at.map(|t| t.elapsed() > Duration::from_secs(3))
+                        .unwrap_or(true);
+                    if stale {
+                        self.peers_at = Some(Instant::now());
+                        let (sh2, peers2) = (self.sh.clone(), self.peers.clone());
+                        std::thread::spawn(move || {
+                            *peers2.lock().unwrap() = query_peers(&sh2);
+                        });
+                    }
+                    let running = self.sh.lock().unwrap().et_child.is_some();
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new("设备").size(20.0).strong());
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.button("刷新").clicked() { self.peers_at = None; }
+                        });
+                    });
+                    ui.label(egui::RichText::new("同一网络内的设备").size(13.0).weak());
+                    ui.add_space(12.0);
+                    if !running {
+                        ui.label(egui::RichText::new("未组网。回主页点大圆一键开局后，这里显示同网络设备。")
+                            .size(14.0).weak());
+                    } else {
+                        let peers = self.peers.lock().unwrap().clone();
+                        match peers {
+                            Err(e) => {
+                                ui.colored_label(egui::Color32::from_rgb(0xc0, 0x30, 0x30),
+                                    format!("查询失败: {e}"));
+                            }
+                            Ok(list) if list.is_empty() => {
+                                ui.label(egui::RichText::new("查询中…").size(14.0).weak());
+                            }
+                            Ok(list) => {
+                                egui::ScrollArea::vertical().show(ui, |ui| {
+                                    for peer in &list {
+                                        let local = peer.cost == "Local";
+                                        egui::Frame::none()
+                                            .fill(egui::Color32::from_rgb(0xf7, 0xf8, 0xfc))
+                                            .rounding(12.0)
+                                            .stroke(egui::Stroke::new(1.0_f32,
+                                                egui::Color32::from_rgb(0xe2, 0xe5, 0xf0)))
+                                            .inner_margin(egui::Margin::same(14.0))
+                                            .show(ui, |ui| {
+                                            ui.horizontal(|ui| {
+                                                ui.painter().circle_filled(
+                                                    ui.cursor().min + egui::vec2(5.0, 10.0), 5.0,
+                                                    if local { blue }
+                                                    else { egui::Color32::from_rgb(0x2e, 0xa8, 0x4e) });
+                                                ui.add_space(16.0);
+                                                ui.vertical(|ui| {
+                                                    ui.label(egui::RichText::new(
+                                                        if peer.hostname.is_empty() { "未知设备" }
+                                                        else { &peer.hostname })
+                                                        .size(16.0).strong());
+                                                    ui.label(egui::RichText::new(
+                                                        if peer.ipv4.is_empty() { "无虚拟 IP".to_string() }
+                                                        else { peer.ipv4.clone() })
+                                                        .size(13.0).weak());
+                                                });
+                                                ui.with_layout(
+                                                    egui::Layout::right_to_left(egui::Align::Center),
+                                                    |ui| {
+                                                    ui.vertical(|ui| {
+                                                        let lat = if peer.lat_ms == "-" || peer.lat_ms.is_empty() {
+                                                            "—".to_string()
+                                                        } else {
+                                                            format!("{:.0} ms",
+                                                                peer.lat_ms.parse::<f64>().unwrap_or(0.0))
+                                                        };
+                                                        ui.label(egui::RichText::new(lat)
+                                                            .size(15.0).color(blue));
+                                                        ui.label(egui::RichText::new(conn_label(peer))
+                                                            .size(12.0).weak());
+                                                    });
+                                                });
+                                            });
+                                        });
+                                        ui.add_space(10.0);
+                                    }
+                                });
+                            }
+                        }
+                    }
+                }
+                2 => {
                     egui::ScrollArea::vertical().show(ui, |ui| {
                     ui.label(egui::RichText::new("设置").size(20.0).strong());
                     ui.add_space(10.0);
@@ -1031,9 +1473,26 @@ impl eframe::App for App {
                     setting_row(ui, "监听地址", &ips, |ui| {
                         ui.label(egui::RichText::new(format!("端口 {port}")).size(13.0).weak());
                     });
-                    setting_row(ui, "版本", "EasyMuse 桌面端", |ui| {
-                        ui.label(egui::RichText::new(concat!("v", env!("CARGO_PKG_VERSION")))
-                            .size(13.0).color(blue));
+                    let cfg_dir_str = self.sh.lock().unwrap().cfg_dir.display().to_string();
+                    setting_row(ui, "配置目录", &cfg_dir_str, |ui| {
+                        ui.label(egui::RichText::new("统一目录").size(13.0).weak());
+                    });
+                    let upd_desc = match &upd_state {
+                        UpdateState::Checking => "正在检查更新…".to_string(),
+                        UpdateState::Downloading(v) => format!("正在下载 v{v}…"),
+                        UpdateState::Ready(info, _) => format!("v{} 已下载，确认后自动重启", info.version),
+                        UpdateState::UpToDate => "已是最新版".to_string(),
+                        UpdateState::Error(e) => format!("检查失败: {e}"),
+                        UpdateState::Idle => "启动时自动检查，有新版自动下载".to_string(),
+                    };
+                    setting_row(ui, "版本与更新",
+                        &format!("当前 v{} · {upd_desc}", env!("CARGO_PKG_VERSION")), |ui| {
+                        let busy = matches!(upd_state,
+                            UpdateState::Checking | UpdateState::Downloading(_));
+                        if ui.add_enabled(!busy, egui::Button::new("检查更新")).clicked() {
+                            let (sh2, upd2) = (self.sh.clone(), self.upd.clone());
+                            std::thread::spawn(move || check_update(&sh2, &upd2));
+                        }
                     });
 
                     // ---- Token ----
@@ -1164,9 +1623,49 @@ impl eframe::App for App {
                     });
                 }
                 _ => {
-                    let log = self.sh.lock().unwrap().log.clone();
-                    egui::ScrollArea::vertical().stick_to_bottom(true).show(ui, |ui| {
-                        for line in &log { ui.label(line); }
+                    let log: Vec<String> = {
+                        let s = self.sh.lock().unwrap();
+                        let start = s.log.len().saturating_sub(200);
+                        s.log[start..].to_vec()
+                    };
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new("日志").size(20.0).strong());
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.button("清空").clicked() {
+                                self.sh.lock().unwrap().log.clear();
+                            }
+                            if ui.button("检测更新").clicked() {
+                                let (sh2, upd2) = (self.sh.clone(), self.upd.clone());
+                                std::thread::spawn(move || check_update(&sh2, &upd2));
+                            }
+                            let b = egui::Button::new(egui::RichText::new("一键复制")
+                                .color(egui::Color32::WHITE)).fill(blue).rounding(8.0);
+                            if ui.add(b).clicked() {
+                                ctx.copy_text(log.join("\n"));
+                                self.status = "日志已复制".into();
+                            }
+                        });
+                    });
+                    if !self.status.is_empty() {
+                        ui.add_space(4.0);
+                        ui.label(egui::RichText::new(&self.status).size(13.0).color(blue));
+                    }
+                    ui.add_space(8.0);
+                    egui::Frame::none().fill(egui::Color32::from_rgb(0xf7, 0xf8, 0xfc))
+                        .rounding(10.0)
+                        .stroke(egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(0xe2, 0xe5, 0xf0)))
+                        .inner_margin(egui::Margin::same(12.0)).show(ui, |ui| {
+                        egui::ScrollArea::vertical().stick_to_bottom(true)
+                            .max_height(ui.available_height() - 8.0).show(ui, |ui| {
+                            for line in &log {
+                                ui.label(egui::RichText::new(line).size(12.0)
+                                    .family(egui::FontFamily::Monospace)
+                                    .color(egui::Color32::from_rgb(0x33, 0x38, 0x4d)));
+                            }
+                            if log.is_empty() {
+                                ui.label(egui::RichText::new("暂无日志").size(12.0).weak());
+                            }
+                        });
                     });
                 }
             }
@@ -1256,7 +1755,19 @@ fn main() {
     let exe_dir = std::env::current_exe().ok()
         .and_then(|p| p.parent().map(|p| p.to_path_buf()))
         .unwrap_or_else(|| PathBuf::from("."));
-    let cfg_path = exe_dir.join("EasyMuse.json");
+    // Unified config dir (v0.5.0): %APPDATA%\EasyMuse / ~/.config/easymuse,
+    // not the run directory. Migrate legacy exe-dir EasyMuse.json once.
+    let cfg_dir = config_dir();
+    let _ = std::fs::create_dir_all(&cfg_dir);
+    let cfg_path = cfg_dir.join("EasyMuse.json");
+    if !cfg_path.exists() {
+        let legacy = exe_dir.join("EasyMuse.json");
+        if legacy.exists() { let _ = std::fs::copy(&legacy, &cfg_path); }
+    }
+    // Clean up previous build left by auto-update restart.
+    if let Ok(cur) = std::env::current_exe() {
+        let _ = std::fs::remove_file(cur.with_extension("old"));
+    }
     let mut cfg: Config = std::fs::read_to_string(&cfg_path).ok()
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_default();
@@ -1270,7 +1781,7 @@ fn main() {
         }
     }
     let shared = Arc::new(Mutex::new(Shared {
-        cfg, cfg_path, exe_dir, pending: vec![], next_id: 0, log: vec![],
+        cfg, cfg_path, cfg_dir, exe_dir, pending: vec![], next_id: 0, log: vec![],
         bind_ips: bind_ips(), et_child: None, et_started_at: None, et_error: String::new(), headless,
     }));
     if shared.lock().unwrap().cfg.tokens.is_empty() && !headless {
@@ -1296,12 +1807,24 @@ fn main() {
     if headless {
         loop { std::thread::sleep(Duration::from_secs(3600)); }
     }
+    // Auto check update on startup (background; downloads automatically,
+    // GUI asks before restarting into the new build).
+    let upd: Upd = Arc::new(Mutex::new(UpdateState::Idle));
+    {
+        let (sh2, upd2) = (shared.clone(), upd.clone());
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(2));
+            check_update(&sh2, &upd2);
+        });
+    }
     #[cfg(windows)] let sh_for_tray = shared.clone();
     #[cfg_attr(not(windows), allow(unused_mut))]
     let mut app = App {
         sh: shared, tab: 0, new_token_name: String::new(), last_token: String::new(),
         proxy_name: String::new(), proxy_port: String::new(),
         proxy_target: "127.0.0.1:".into(), status: String::new(), pair_code: String::new(),
+        upd, upd_dismissed: false,
+        peers: Arc::new(Mutex::new(Ok(vec![]))), peers_at: None,
         #[cfg(windows)] _tray: None,
     };
     let options = eframe::NativeOptions {
@@ -1382,6 +1905,24 @@ mod tests {
         let mut out = Vec::new();
         lzma_rs::xz_decompress(&mut std::io::Cursor::new(&packed), &mut out).unwrap();
         assert_eq!(out, raw);
+    }
+
+    #[test]
+    fn sha256_vectors() {
+        assert_eq!(sha256_hex(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+        assert_eq!(sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        assert_eq!(sha256_hex(&vec![b'a'; 1000000]),
+            "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0");
+    }
+
+    #[test]
+    fn version_compare() {
+        assert!(version_newer("0.5.0", "0.4.5"));
+        assert!(version_newer("v1.0.0", "0.9.9"));
+        assert!(!version_newer("0.4.5", "0.4.5"));
+        assert!(!version_newer("0.4.4", "0.4.5"));
     }
 
     #[test]

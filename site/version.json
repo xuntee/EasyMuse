@@ -1,0 +1,13 @@
+{
+  "version": "0.5.0",
+  "windows": {
+    "url": "https://easymuse.cn/downloads/EasyMuse-v0.5.0.exe",
+    "sha256": "804e02b7f909eb75a31d9fd7db046621a53e996c0826b16e006e0f7c5d7659e7",
+    "size": 12572160
+  },
+  "linux": {
+    "url": "https://easymuse.cn/downloads/EasyMuse-v0.5.0-linux-x86_64",
+    "sha256": "2e692c12d056596a7d60e979e2622156edba3892ce9561b8c2c8ae0bec90c6d3",
+    "size": 15269520
+  }
+}

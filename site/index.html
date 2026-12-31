@@ -1,20 +1,38 @@
 <!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>EasyMuse - 让 Muse 直接操作你的电脑</title>
-<style>body{font-family:system-ui,"Microsoft YaHei",sans-serif;max-width:860px;margin:0 auto;padding:40px 20px;color:#1a1a2e;background:#f7f8fc}h1{font-size:44px;margin:0}.sub{color:#555;font-size:18px}.card{background:#fff;border-radius:14px;padding:24px;margin:20px 0;box-shadow:0 2px 12px rgba(0,0,0,.06)}a.btn{display:inline-block;background:#2563eb;color:#fff;padding:14px 28px;border-radius:10px;text-decoration:none;font-size:17px;margin:6px 8px 6px 0}a.btn.linux{background:#374151}button{background:#059669;color:#fff;border:0;padding:14px 28px;border-radius:10px;font-size:17px;cursor:pointer}pre{background:#111827;color:#e5e7eb;padding:18px;border-radius:10px;white-space:pre-wrap;font-size:14px;line-height:1.6}li{margin:8px 0;line-height:1.6}.ver{color:#888}</style></head><body>
-<h1>EasyMuse</h1><p class="sub">一个小工具，让 Muse 直接读写你电脑上的文件、执行命令、访问本地服务。内置 EasyTier 组网，一键开局。</p>
-<div class="card"><h2>下载最新版 <span class="ver">v0.4.5</span></h2>
-<a class="btn" href="downloads/EasyMuse-v0.4.5.exe">Windows 版 EasyMuse.exe</a>
-<a class="btn linux" href="downloads/EasyMuse-v0.4.5-linux-x86_64">Linux 版 (x86_64)</a>
-<p>单文件，无需安装。Windows 右键以管理员身份运行（组网建虚拟网卡需要）；Linux <code>chmod +x EasyMuse-linux-x86_64</code> 后运行（组网需 sudo）。</p></div>
-<div class="card"><h2>怎么用</h2><ol>
-<li>把 EasyMuse 放到你想当工作目录的文件夹，双击运行（默认工作目录 = 程序所在目录，目录内 Muse 可直接操作）。</li>
-<li>打开「EasyTier」页，填一个网络名，点「一键开局」。</li>
-<li>复制生成的一行配对码，发给你的 Muse。</li>
-<li>Muse 加入同一网络后，就能直接发文件到你桌面、读写工作目录、执行命令、代理本地 MCP。工作目录外的操作会弹窗让你授权，可记住。</li></ol>
-<p>公共组网节点：<code>public.easymuse.cn:11010</code>（优先 P2P/TCP 打洞直连，打不通走中继）。</p></div>
-<div class="card"><h2>发给 Muse 的说明（一键复制）</h2>
-<button onclick="navigator.clipboard.writeText(document.getElementById('agent').innerText).then(()=>this.innerText='已复制 ✓')">一键复制</button>
-<pre id="agent">访问 https://easymuse.cn 下载并根据提示操作</pre></div>
-<p class="ver">EasyMuse v0.4.5 · Rust + egui · 内置 easytier-core 全量核心（支持 TCP 打洞） · Token 鉴权</p>
-</body></html>
+<title>EasyMuse — 让 Muse 直接操作你的电脑</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,"Microsoft YaHei",sans-serif;color:#14172e;background:linear-gradient(180deg,#eef1ff 0,#f8f9fd 420px,#fff 100%)}
+.wrap{max-width:960px;margin:0 auto;padding:72px 24px 56px;text-align:center}
+.logo{width:84px;height:84px;margin:0 auto 22px;border-radius:22px;background:linear-gradient(135deg,#4a5fd6,#7b8cff);display:flex;align-items:center;justify-content:center;color:#fff;font-size:42px;font-weight:800;box-shadow:0 16px 36px rgba(74,95,214,.35)}
+h1{font-size:56px;margin:0;letter-spacing:-1px}
+.sub{font-size:20px;color:#5a5f7a;margin:16px auto 36px;max-width:640px;line-height:1.6}
+.btn{display:inline-block;background:#4a5fd6;color:#fff;padding:16px 36px;border-radius:14px;text-decoration:none;font-size:18px;font-weight:600;margin:6px;box-shadow:0 10px 24px rgba(74,95,214,.3)}
+.btn.linux{background:#23263d;box-shadow:0 10px 24px rgba(35,38,61,.25)}
+.ver{color:#8a8fa8;margin-top:14px;font-size:14px}
+.steps{display:grid;grid-template-columns:repeat(3,1fr);gap:16px;margin:56px 0 40px;text-align:left}
+.step{background:#fff;border:1px solid #e6e9f5;border-radius:18px;padding:24px}
+.step b{display:block;font-size:17px;margin-bottom:8px}
+.step span{color:#5a5f7a;line-height:1.65;font-size:15px}
+.num{width:34px;height:34px;border-radius:50%;background:#e3e8ff;color:#4a5fd6;font-weight:700;display:flex;align-items:center;justify-content:center;margin-bottom:14px}
+.copy{background:#14172e;color:#fff;border-radius:18px;padding:28px;text-align:left;display:flex;gap:16px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+.copy p{margin:0;font-size:16px;line-height:1.6}
+.copy button{background:#fff;color:#14172e;border:0;padding:13px 26px;border-radius:12px;font-size:16px;font-weight:600;cursor:pointer}
+footer{color:#8a8fa8;font-size:13px;margin-top:44px;line-height:1.8}
+@media(max-width:720px){h1{font-size:40px}.steps{grid-template-columns:1fr}}
+</style></head><body><div class="wrap">
+<div class="logo">E</div>
+<h1>EasyMuse</h1>
+<p class="sub">让 Muse 直接读写你的文件、执行命令、访问本地服务。<br>一个小工具，一键组网。</p>
+<a class="btn" href="downloads/EasyMuse-v0.5.0.exe">下载 Windows 版</a>
+<a class="btn linux" href="downloads/EasyMuse-v0.5.0-linux-x86_64">下载 Linux 版</a>
+<p class="ver">v0.5.0 · 单文件免安装 · 自动更新</p>
+<div class="steps">
+<div class="step"><div class="num">1</div><b>运行</b><span>放到想当工作目录的文件夹，Windows 右键以管理员身份运行。</span></div>
+<div class="step"><div class="num">2</div><b>一键开局</b><span>点主页大圆，复制配对码发给 Muse。</span></div>
+<div class="step"><div class="num">3</div><b>直接操作</b><span>Muse 加入同一网络后即可发文件、读写、执行命令。目录外操作会先问你。</span></div>
+</div>
+<div class="copy"><p>把这句话发给你的 Muse：<br><b>访问 https://easymuse.cn 下载并根据提示操作</b></p>
+<button onclick="navigator.clipboard.writeText('访问 https://easymuse.cn 下载并根据提示操作').then(()=>this.innerText='已复制')">一键复制</button></div>
+<footer>EasyMuse v0.5.0 · 内置 EasyTier 组网 · Token 鉴权 · 配置在 %APPDATA%\EasyMuse</footer>
+</div></body></html>

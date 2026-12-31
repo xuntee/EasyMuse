@@ -1,5 +1,33 @@
 # changelog
 
+## v0.5.0 (2027-01-01)
+- 全面优化（用户要求）：界面细节美化（大圆阴影/光晕环、节点卡描边、
+  导航选中加粗、日志等宽字体卡片）；日志页一键复制 + 检测更新 + 清空，
+  只渲染最近 200 行。
+- 检查更新 + 自动下载 + 确认后自动重启：启动时后台查
+  https://easymuse.cn/version.json，有新版自动下载到配置目录 updates/
+  并 sha256 校验（自带 SHA-256 实现，测试向量覆盖），弹窗确认后
+  替换 exe（旧版改 .old，下次启动清理）并自动重启；设置页「版本与
+  更新」行与日志页均可手动检测。HTTPS 走系统 curl，不链接 TLS 栈。
+- 配置统一到统一目录，不再放运行目录：Windows %APPDATA%\EasyMuse、
+  Linux ~/.config/easymuse（XDG_CONFIG_HOME 优先）；EasyMuse.json、
+  bin/（释放的 easytier-core/wintun/TOML）、updates/ 都在里面。
+  旧版运行目录 EasyMuse.json 首次启动自动迁移（本地实测：旧端口
+  配置迁入新目录并生效）。默认工作目录仍是程序所在目录。
+- 修切主页卡顿：is_admin 原每帧拉起 net session 进程，改 OnceLock
+  缓存；主页状态单次加锁快照；visuals 只设置一次；重绘 500ms->1s；
+  网卡扫描 ipconfig 改自适应（无虚拟 IP 时 3s、有后 15s）。
+- 官网改大气简洁：大标题 + 下载按钮 + 三步 + 一键复制，删啰嗦说明；
+  新增 version.json 更新清单，下载链接带 v0.5.0 版本号。
+- 新增「设备」页：同网络设备列表（主机名/虚拟 IP/延迟/连接方式
+  本机·直连·中继），3 秒后台刷新。内嵌官方 easytier-cli v2.7.2
+  （Win xz +2.0MB、Linux +2.4MB，sha256 记录于 pack-assets 输出），
+  TOML 开 rpc_portal 127.0.0.1:15888 仅本机查询；cli JSON 格式已对
+  云端 core 实测（hostname/ipv4/lat_ms/cost/tunnel_proto）。
+- 默认网络名加长防重复：muse-<6位> 改 muse-<12位十六进制>。
+- cargo test 5 过（新增 sha256 向量、版本比较）；Win exe 12,572,160
+  字节、Linux 15,269,520 字节。未真机验证更新重启与界面观感。
+
 ## v0.4.5 (2027-01-01)
 - 修虚拟网卡名不生效（实机为 et_1）：dev_name 原写 TOML 顶层被
   easytier-core 静默丢弃，须放 [flags] 段。已用内嵌 core 实测
