@@ -19,7 +19,7 @@
 <meta name="twitter:description" content="开源单文件工具，一键组网，让 Muse 安全读写文件、执行命令、访问本地 MCP 服务。">
 <meta name="twitter:image" content="https://easymuse.cn/logo.png">
 <script type="application/ld+json">
-{"@context":"https://schema.org","@type":"SoftwareApplication","name":"EasyMuse","url":"https://easymuse.cn/","image":"https://easymuse.cn/logo.png","description":"Open-source single-file tool that lets Muse and other AI agents securely read/write local files, run commands and reach local MCP services over an EasyTier mesh network, with token auth and per-directory approval.","applicationCategory":"DeveloperApplication","operatingSystem":"Windows, Linux","softwareVersion":"0.5.6","license":"https://opensource.org/licenses/MIT","codeRepository":"https://github.com/xuntee/EasyMuse","author":{"@type":"Person","name":"xuntee","url":"https://github.com/xuntee"},"offers":{"@type":"Offer","price":"0","priceCurrency":"USD"},"downloadUrl":"https://easymuse.cn/downloads/EasyMuse-v0.5.6.exe"}
+{"@context":"https://schema.org","@type":"SoftwareApplication","name":"EasyMuse","url":"https://easymuse.cn/","image":"https://easymuse.cn/logo.png","description":"Open-source single-file tool that lets Muse and other AI agents securely read/write local files, run commands and reach local MCP services over an EasyTier mesh network, with token auth and per-directory approval.","applicationCategory":"DeveloperApplication","operatingSystem":"Windows, Linux","softwareVersion":"0.5.7","license":"https://opensource.org/licenses/MIT","codeRepository":"https://github.com/xuntee/EasyMuse","author":{"@type":"Person","name":"xuntee","url":"https://github.com/xuntee"},"offers":{"@type":"Offer","price":"0","priceCurrency":"USD"},"downloadUrl":"https://easymuse.cn/downloads/EasyMuse-v0.5.7.exe"}
 </script>
 <style>
 *{box-sizing:border-box}body{margin:0;font-family:system-ui,"Microsoft YaHei",sans-serif;color:#14172e;background:linear-gradient(180deg,#eef1ff 0,#f8f9fd 420px,#fff 100%)}
@@ -48,9 +48,9 @@ footer{color:#8a8fa8;font-size:13px;margin-top:44px;line-height:1.8}
 <img class="logo" src="logo.png" alt="EasyMuse">
 <h1>EasyMuse.cn</h1>
 <p class="sub">让 Muse 直接读写你的文件、执行命令、访问本地服务。<br>一个小工具，一键组网。</p>
-<a class="btn" href="downloads/EasyMuse-v0.5.6.exe">下载 Windows 版</a>
-<a class="btn linux" href="downloads/EasyMuse-v0.5.6-linux-x86_64">下载 Linux 版</a>
-<p class="ver">v0.5.6 · 单文件免安装 · 自动更新</p>
+<a class="btn" href="downloads/EasyMuse-v0.5.7.exe">下载 Windows 版</a>
+<a class="btn linux" href="downloads/EasyMuse-v0.5.7-linux-x86_64">下载 Linux 版</a>
+<p class="ver">v0.5.7 · 单文件免安装 · 自动更新</p>
 <div class="steps">
 <div class="step"><div class="num">1</div><b>下载运行</b><span>放到想当工作目录的文件夹，Windows 右键以管理员身份运行。</span></div>
 <div class="step"><div class="num">2</div><b>Muse 创建网络</b><span>把下面一句话发给 Muse，它创建网络并把配对码发给你。</span></div>
@@ -62,8 +62,8 @@ footer{color:#8a8fa8;font-size:13px;margin-top:44px;line-height:1.8}
 <p>源码公开：<a href="https://github.com/xuntee/EasyMuse">github.com/xuntee/EasyMuse</a>（MIT），可审查后自行构建。</p>
 <p>EasyMuse 是个人项目，Rust 单文件，内嵌开源组网程序 EasyTier v2.7.2。目前<b>没有代码签名</b>，Windows 可能提示未知发布者——先核实，再决定是否运行。给 Muse 的公开说明在 <a href="agent.txt">agent.txt</a>（UTF-8 明文，可先审查）。</p>
 <p>下载后校验 SHA256（<a href="downloads/SHA256SUMS">SHA256SUMS</a>）：<br>
-Windows <code>c8c212521dd200737474cc3dec00d880d15b119c04181a96ead77820fc0ca4c2</code><br>
-Linux <code>11bbdac0602c1c32ef4debe8fbbef4b6fde706ae386a89684a90623e763b70a7</code></p>
+Windows <code>9a8d15942d8120c48be533e1516f8129b2062912369c4e0b0bfad946ef711d85</code><br>
+Linux <code>3e35053dcbe9cc2fd1b5a0dc35ceb0027139c22457a7fb2cf1c0ae5364a18da6</code></p>
 <ul>
 <li>需管理员 / sudo 运行：为创建虚拟网卡 EM_xxx。</li>
 <li>默认工作目录 = 程序所在目录。Token 分只读/读写/执行三档，新建默认只读；执行档等于完全控制本机，单独提升才有。目录外弹窗授权，可拒绝。</li>
@@ -74,5 +74,5 @@ Linux <code>11bbdac0602c1c32ef4debe8fbbef4b6fde706ae386a89684a90623e763b70a7</co
 <div class="sec"><h2>Code signing policy</h2>
 <p>当前版本未签名。项目已开源（MIT），正在按 SignPath Foundation 免费开源签名条件准备申请；获批前请校验 SHA256 并审查源码。隐私：本程序不会把信息传输到用户未指定的网络系统；组网与 API 流量只去往用户配对的设备，公共节点只做发现、不转发数据。</p>
 <p>Currently unsigned. The MIT-licensed project is preparing an application under the SignPath Foundation free open-source signing program; until approved, verify SHA256 and review the source. Privacy: this program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it.</p></div>
-<footer>EasyMuse.cn v0.5.6 · 内置 EasyTier 组网 · Token 鉴权 · 配置在 %APPDATA%\EasyMuse</footer>
+<footer>EasyMuse.cn v0.5.7 · 内置 EasyTier 组网 · Token 鉴权 · 配置在 %APPDATA%\EasyMuse</footer>
 </div></body></html>

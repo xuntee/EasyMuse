@@ -4,6 +4,13 @@
   正文存 docs/releases/vX.Y.Z.md，流程见 docs/releasing.md。v0.5.5 已补齐
   （含未单独发 Release 的 v0.5.4 改进）。
 
+## v0.5.7 (2027-01-01) 更新下载显示百分比
+
+- 自动更新下载时实时显示百分比 + 已下载/总大小（主页进度条，
+  设置页「版本与更新」同文案）；curl 改 spawn 后轮询 .part
+  文件大小，总大小取 version.json 的 size，校验期间显示 100%，
+  size 缺失时退化为只显示已下载 MB。下载中界面 200ms 重绘。
+
 ## v0.5.6 (2027-01-01) 设备页显示系统类型
 
 - 设备卡片虚拟 IP 后标系统类型：Windows / Linux / macOS /

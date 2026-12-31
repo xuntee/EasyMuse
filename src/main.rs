@@ -718,7 +718,7 @@ enum UpdateState {
     Idle,
     Checking,
     UpToDate,
-    Downloading(String),          // version being downloaded
+    Downloading(String, u64, u64), // version, downloaded bytes, total bytes (0 = unknown)
     Ready(UpdateInfo, PathBuf),   // downloaded + verified, awaiting confirm
     Error(String),
 }
@@ -740,6 +740,23 @@ fn version_newer(remote: &str, local: &str) -> bool {
         if a != b { return a > b; }
     }
     false
+}
+
+
+/// Download progress percent; None when total size is unknown.
+/// Capped at 100 even if the server sends more than the manifest size.
+fn download_percent(downloaded: u64, total: u64) -> Option<u64> {
+    if total == 0 { return None; }
+    Some((downloaded.saturating_mul(100) / total).min(100))
+}
+fn download_progress_label(version: &str, downloaded: u64, total: u64) -> String {
+    match download_percent(downloaded, total) {
+        Some(pct) => format!("正在下载 v{version}… {pct}% ({:.1}/{:.1} MB)",
+            downloaded as f64 / 1_048_576.0, total as f64 / 1_048_576.0),
+        None if downloaded > 0 => format!("正在下载 v{version}… {:.1} MB",
+            downloaded as f64 / 1_048_576.0),
+        None => format!("正在下载 v{version}…"),
+    }
 }
 
 /// Already-downloaded update file still good? Size + SHA256 must
@@ -767,7 +784,7 @@ fn curl_text(url: &str) -> Result<String, String> {
 fn check_update(sh: &Sh, upd: &Upd) {
     let prev_ready = {
         let mut u = upd.lock().unwrap();
-        if matches!(*u, UpdateState::Checking | UpdateState::Downloading(_)) { return; }
+        if matches!(*u, UpdateState::Checking | UpdateState::Downloading(..)) { return; }
         let prev = match &*u {
             UpdateState::Ready(info, path) => Some((info.clone(), path.clone())),
             _ => None,
@@ -857,16 +874,37 @@ fn check_update(sh: &Sh, upd: &Upd) {
     let _ = std::fs::remove_file(&dest);
     let _ = std::fs::remove_file(&tmp);
     sh.lock().unwrap().log(format!("update: v{version} found, downloading {}", info.url));
-    *upd.lock().unwrap() = UpdateState::Downloading(version.clone());
-    let out = no_window(&mut Command::new("curl"))
-        .args(["-fL", "--max-time", "600", "-o"])
-        .arg(&tmp).arg(&info.url).output();
-    match out {
-        Ok(o) if o.status.success() => {}
-        Ok(o) => return fail(upd, sh, format!("download {}: {}", o.status,
-                             String::from_utf8_lossy(&o.stderr).trim())),
+    *upd.lock().unwrap() = UpdateState::Downloading(version.clone(), 0, info.size);
+    // Spawn curl and poll the .part file size so the GUI can show a
+    // live percentage (user asked: 下载显示百分百). Total comes from
+    // the manifest size; if it is 0 we show downloaded MB instead.
+    let mut child = match no_window(&mut Command::new("curl"))
+        .args(["-fL", "-sS", "--max-time", "600", "-o"])
+        .arg(&tmp).arg(&info.url)
+        .stdout(Stdio::null()).stderr(Stdio::piped()).spawn() {
+        Ok(c) => c,
         Err(e) => return fail(upd, sh, format!("curl: {e}")),
+    };
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => {
+                let got = std::fs::metadata(&tmp).map(|m| m.len()).unwrap_or(0);
+                *upd.lock().unwrap() =
+                    UpdateState::Downloading(version.clone(), got, info.size);
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            Err(e) => return fail(upd, sh, format!("curl wait: {e}")),
+        }
+    };
+    if !status.success() {
+        let mut err = String::new();
+        if let Some(mut se) = child.stderr.take() { let _ = se.read_to_string(&mut err); }
+        return fail(upd, sh, format!("download {status}: {}", err.trim()));
     }
+    // 100% while verifying, so the bar does not vanish mid-check.
+    *upd.lock().unwrap() = UpdateState::Downloading(
+        version.clone(), info.size, info.size);
     let data = match std::fs::read(&tmp) {
         Ok(d) => d,
         Err(e) => return fail(upd, sh, e.to_string()),
@@ -1644,7 +1682,11 @@ impl App {
 }
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        ctx.request_repaint_after(Duration::from_millis(1000));
+        // Faster repaint while an update downloads so the % moves.
+        let downloading = matches!(*self.upd.lock().unwrap(),
+            UpdateState::Downloading(..));
+        ctx.request_repaint_after(Duration::from_millis(
+            if downloading { 200 } else { 1000 }));
         // Tray events are handled via set_event_handler (see make_tray):
         // polling try_recv here never fires while the window is hidden,
         // because eframe stops calling update() and the loop sleeps.
@@ -1899,9 +1941,14 @@ impl eframe::App for App {
                     match &upd_state {
                         UpdateState::Checking => { ui.add_space(8.0);
                             ui.label(egui::RichText::new("正在检查更新…").size(13.0).weak()); }
-                        UpdateState::Downloading(v) => { ui.add_space(8.0);
-                            ui.label(egui::RichText::new(format!("正在下载新版 v{v}…"))
-                                .size(13.0).color(blue)); }
+                        UpdateState::Downloading(v, got, total) => { ui.add_space(8.0);
+                            ui.label(egui::RichText::new(
+                                download_progress_label(v, *got, *total))
+                                .size(13.0).color(blue));
+                            if let Some(pct) = download_percent(*got, *total) {
+                                ui.add(egui::ProgressBar::new(pct as f32 / 100.0)
+                                    .desired_width(320.0));
+                            } }
                         UpdateState::Ready(info, path) if self.upd_dismissed => {
                             ui.add_space(8.0);
                             ui.horizontal(|ui| {
@@ -2069,7 +2116,7 @@ impl eframe::App for App {
                     });
                     let upd_desc = match &upd_state {
                         UpdateState::Checking => "正在检查更新…".to_string(),
-                        UpdateState::Downloading(v) => format!("正在下载 v{v}…"),
+                        UpdateState::Downloading(v, got, total) => download_progress_label(v, *got, *total),
                         UpdateState::Ready(info, _) => format!("v{} 已下载，确认后自动重启", info.version),
                         UpdateState::UpToDate => "已是最新版".to_string(),
                         UpdateState::Error(e) => format!("检查失败: {e}"),
@@ -2078,7 +2125,7 @@ impl eframe::App for App {
                     setting_row(ui, "版本与更新",
                         &format!("当前 v{} · {upd_desc}", env!("CARGO_PKG_VERSION")), |ui| {
                         let busy = matches!(upd_state,
-                            UpdateState::Checking | UpdateState::Downloading(_));
+                            UpdateState::Checking | UpdateState::Downloading(..));
                         if ui.add_enabled(!busy, egui::Button::new("检查更新")).clicked() {
                             let (sh2, upd2) = (self.sh.clone(), self.upd.clone());
                             std::thread::spawn(move || check_update(&sh2, &upd2));
@@ -2678,6 +2725,16 @@ mod tests {
         assert!(version_newer("0.5.10", "0.5.9"));
         assert!(!version_newer("", "0.5.5"));
         assert!(!version_newer("garbage", "0.5.5"));
+    }
+
+    #[test]
+    fn download_progress() {
+        assert_eq!(download_percent(0, 100), Some(0));
+        assert_eq!(download_percent(42, 100), Some(42));
+        assert_eq!(download_percent(150, 100), Some(100));
+        assert_eq!(download_percent(42, 0), None);
+        assert!(download_progress_label("0.5.7", 5_242_880, 12_582_912)
+            .contains("41%"));
     }
 
     #[test]
