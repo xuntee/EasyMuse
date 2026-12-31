@@ -37,3 +37,17 @@
 - 验证：Linux 回环 health/write/read/list/exec/目录外403/错token401/代理转发全过；
   Windows 交叉编译 PE32+ GUI 3.3MB 单文件（libunwind 静态链接，仅系统 DLL）。
   未真机验证：托盘/GUI 观感、EasyTier 组网、管理员权限弹窗。
+
+## v0.2.1 (2027-01-01)
+- 修托盘菜单无效：原来在 eframe update() 里 try_recv 轮询托盘/菜单事件，
+  窗口隐藏到托盘后 update() 不再被调用、事件循环睡着，打开/退出点了没反应。
+  改用 tray-icon 官方推荐的 set_event_handler，handler 里用 egui Context
+  唤醒并显示窗口，退出先停 EasyTier 再 exit。托盘在 eframe 创建回调里建
+  （事件循环已运行），左键单击/双击打开、右键菜单，失败写日志页不再静默。
+- 图标：新增蓝色同步箭头图标（assets/muse-sync.ico 多尺寸 16-256 +
+  icon32.rgba），exe 资源、托盘、窗口标题栏共用同一图标。
+- 软件信息：build.rs 用 llvm-rc 编译 assets/app.rc 嵌入版本资源
+  （ProductName muse-sync、FileVersion/ProductVersion 0.2.1、CompanyName
+  Muse、FileDescription 中文、OriginalFilename），右键属性可见。
+- 验证：Windows 交叉编译 PE32+ GUI 成功，.rsrc 段含图标与版本字符串，
+  仅依赖系统 DLL；Linux cargo check 通过。未真机验证托盘点击。

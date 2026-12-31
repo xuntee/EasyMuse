@@ -565,7 +565,6 @@ struct App {
     status: String,
     pair_code: String,
 #[cfg(windows)] _tray: Option<tray_icon::TrayIcon>,
-    #[cfg(windows)] tray_menu: Option<tray_icon::menu::Menu>,
 }
 impl App {
     fn save_cfg(&self) { self.sh.lock().unwrap().save_to_disk(); }
@@ -573,23 +572,9 @@ impl App {
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         ctx.request_repaint_after(Duration::from_millis(500));
-        // tray menu events
-        #[cfg(windows)]
-        {
-        if let Ok(ev) = tray_icon::menu::MenuEvent::receiver().try_recv() {
-            if ev.id.0 == "quit" { std::process::exit(0); }
-            if ev.id.0 == "open" {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-            }
-        }
-        if let Ok(ev) = tray_icon::TrayIconEvent::receiver().try_recv() {
-            if let tray_icon::TrayIconEvent::Click { .. } = ev {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-            }
-        }
-        }
+        // Tray events are handled via set_event_handler (see make_tray):
+        // polling try_recv here never fires while the window is hidden,
+        // because eframe stops calling update() and the loop sleeps.
         if ctx.input(|i| i.viewport().close_requested()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
@@ -847,31 +832,80 @@ impl eframe::App for App {
     }
 }
 
+/// 32x32 RGBA app icon (blue rounded square, white sync arrows), same artwork
+/// as assets/muse-sync.ico embedded in the exe resources.
+const ICON32: &[u8] = include_bytes!("../assets/icon32.rgba");
+
 #[cfg(windows)]
-fn make_tray() -> (Option<tray_icon::TrayIcon>, Option<tray_icon::menu::Menu>) {
-    use tray_icon::menu::{Menu, MenuItem};
+fn show_window(ctx: &egui::Context) {
+    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+    ctx.request_repaint();
+}
+
+/// Create the tray icon. Must be called from inside the eframe creation
+/// callback (event loop running), and events must go through
+/// set_event_handler: the handler runs on the tray window proc and wakes
+/// the egui loop via the Context, so 打开/退出 also work while the main
+/// window is hidden in the tray (update() is not called then).
+#[cfg(windows)]
+fn make_tray(ctx: egui::Context, sh: Sh) -> Option<tray_icon::TrayIcon> {
+    use tray_icon::menu::{Menu, MenuItem, PredefinedMenuItem};
     let menu = Menu::new();
     let open = MenuItem::with_id("open", "打开 muse-sync", true, None);
     let quit = MenuItem::with_id("quit", "退出", true, None);
     let _ = menu.append(&open);
+    let _ = menu.append(&PredefinedMenuItem::separator());
     let _ = menu.append(&quit);
-    // 16x16 solid icon with lighter center
-    let mut rgba = Vec::with_capacity(16 * 16 * 4);
-    for y in 0..16 { for x in 0..16 {
-        let c = if (4..12).contains(&x) && (4..12).contains(&y) {
-            [80u8, 200, 255, 255]
-        } else { [30u8, 90, 160, 255] };
-        rgba.extend_from_slice(&c);
-    }}
-    let icon = tray_icon::Icon::from_rgba(rgba, 16, 16).ok();
-    let tray = icon.and_then(|icon| {
-        tray_icon::TrayIconBuilder::new()
-            .with_menu(Box::new(menu.clone()))
-            .with_tooltip("muse-sync")
-            .with_icon(icon)
-            .build().ok()
-    });
-    (tray, Some(menu))
+
+    let ctx_menu = ctx.clone();
+    let sh_menu = sh.clone();
+    tray_icon::menu::MenuEvent::set_event_handler(Some(move |ev: tray_icon::menu::MenuEvent| {
+        match ev.id.0.as_str() {
+            "open" => show_window(&ctx_menu),
+            "quit" => {
+                stop_easytier(&sh_menu);
+                std::process::exit(0);
+            }
+            _ => {}
+        }
+    }));
+    let ctx_click = ctx.clone();
+    tray_icon::TrayIconEvent::set_event_handler(Some(move |ev: tray_icon::TrayIconEvent| {
+        use tray_icon::{MouseButton, MouseButtonState, TrayIconEvent};
+        let open_it = match ev {
+            TrayIconEvent::Click { button: MouseButton::Left,
+                                   button_state: MouseButtonState::Up, .. } => true,
+            TrayIconEvent::DoubleClick { button: MouseButton::Left, .. } => true,
+            _ => false,
+        };
+        if open_it { show_window(&ctx_click); }
+    }));
+
+    let icon = match tray_icon::Icon::from_rgba(ICON32.to_vec(), 32, 32) {
+        Ok(i) => i,
+        Err(e) => {
+            sh.lock().unwrap().log(format!("tray icon create failed: {e}"));
+            return None;
+        }
+    };
+    match tray_icon::TrayIconBuilder::new()
+        .with_menu(Box::new(menu))
+        .with_tooltip("muse-sync")
+        .with_icon(icon)
+        .with_menu_on_left_click(false)
+        .build()
+    {
+        Ok(tray) => {
+            sh.lock().unwrap().log("tray icon ready".into());
+            Some(tray)
+        }
+        Err(e) => {
+            sh.lock().unwrap().log(format!("tray icon build failed: {e}"));
+            None
+        }
+    }
 }
 
 fn main() {
@@ -910,22 +944,27 @@ fn main() {
     if headless {
         loop { std::thread::sleep(Duration::from_secs(3600)); }
     }
-    #[cfg(windows)] let (tray, menu) = make_tray();
-    let app = App {
+    #[cfg(windows)] let sh_for_tray = shared.clone();
+    #[cfg_attr(not(windows), allow(unused_mut))]
+    let mut app = App {
         sh: shared, tab: 0, new_token_name: String::new(), last_token: String::new(),
         proxy_name: String::new(), proxy_port: String::new(),
         proxy_target: "127.0.0.1:".into(), status: String::new(), pair_code: String::new(),
-        #[cfg(windows)] _tray: tray,
-        #[cfg(windows)] tray_menu: menu,
+        #[cfg(windows)] _tray: None,
     };
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([460.0, 420.0])
-            .with_title("muse-sync"),
+            .with_title("muse-sync")
+            .with_icon(egui::IconData {
+                rgba: ICON32.to_vec(), width: 32, height: 32,
+            }),
         ..Default::default()
     };
-    let _ = eframe::run_native("muse-sync", options, Box::new(|cc| {
+    let _ = eframe::run_native("muse-sync", options, Box::new(move |cc| {
         setup_cjk_font(&cc.egui_ctx);
+        #[cfg(windows)]
+        { app._tray = make_tray(cc.egui_ctx.clone(), sh_for_tray); }
         Ok(Box::new(app))
     }));
 }
