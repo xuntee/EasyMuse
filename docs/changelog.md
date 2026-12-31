@@ -1,5 +1,21 @@
 # changelog
 
+## v0.5.2 (2027-01-01) 修 packet.dll 缺失弹窗卡死
+
+- 根源：官方 easytier-core/cli 全量版静态导入 packet.dll
+  （pnet winpcap 后端），无 Npcap 的机器上 Windows 弹模态
+  「找不到 packet.dll」系统错误框，进程起不来；设备页未组网
+  时也每 3 秒查一次 peer，弹窗堆叠、界面未响应。
+- 内嵌自写 packet.dll 兼容桩（tools/packet-stub.c，MIT，2KB，
+  导出与 core/cli 导入的 11 个 Packet* 函数一致）：系统无真
+  packet.dll（System32 / System32\Npcap）时才释放到 bin/，
+  有 Npcap 时不遮蔽、并清掉旧桩。桩报告空适配器列表、打开
+  适配器优雅失败，TUN 组网与 peer 查询不受影响。
+- 启动 SetErrorMode(SEM_FAILCRITICALERRORS|SEM_NOOPENFILEERRORBOX)，
+  子进程继承，不再弹模态缺 DLL 对话框。
+- 设备页：未组网不查询；查询单飞；easytier-cli 5 秒超时终止，
+  不阻塞界面。
+
 ## 未发布 (2027-01-01) SEO
 
 - 官网补 meta description/keywords/canonical、Open Graph、Twitter

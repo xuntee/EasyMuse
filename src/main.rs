@@ -132,6 +132,16 @@ const ET_CORE_RAW_LEN: u64 = 23733760;
 #[cfg(not(windows))]
 const ET_CORE_RAW_LEN: u64 = 7913460;
 const ET_WINTUN_RAW_LEN: u64 = 427552;
+// packet.dll compatibility stub (tools/packet-stub.c, own MIT code):
+// official core/cli statically import packet.dll (pnet winpcap) and
+// Windows shows a modal "packet.dll not found" dialog on machines
+// without Npcap. Released next to core/cli only when no real
+// packet.dll exists in System32 / System32\Npcap (never shadow Npcap).
+#[cfg(windows)]
+const ET_PACKET_XZ: &[u8] = include_bytes!("../assets/packet.dll.xz");
+#[cfg(not(windows))]
+const ET_PACKET_XZ: &[u8] = &[];
+const ET_PACKET_RAW_LEN: u64 = 2048;
 const DEFAULT_PEER: &str = "tcp://public.easymuse.cn:11010";
 
 fn gen_token() -> String {
@@ -617,6 +627,27 @@ fn ensure_easytier(shared: &Shared) -> Result<PathBuf, String> {
             std::fs::rename(&tmp, &path).map_err(|e| format!("release {name}: {e}"))?;
         }
     }
+    #[cfg(windows)]
+    {
+        // packet.dll stub: only when the system has no real one.
+        let sysroot = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into());
+        let real = ["System32\\Npcap\\packet.dll", "System32\\packet.dll"]
+            .iter().any(|rel| Path::new(&sysroot).join(rel).exists());
+        let stub = dir.join("packet.dll");
+        if real {
+            // Remove our stub if a previous run left one, so the real
+            // Npcap packet.dll is used; keep a user-placed real dll
+            // (different size) untouched.
+            if std::fs::metadata(&stub).map(|m| m.len() == ET_PACKET_RAW_LEN).unwrap_or(false) {
+                let _ = std::fs::remove_file(&stub);
+            }
+        } else if std::fs::metadata(&stub).map(|m| m.len() != ET_PACKET_RAW_LEN).unwrap_or(true) {
+            let mut data = Vec::with_capacity(ET_PACKET_RAW_LEN as usize);
+            lzma_rs::xz_decompress(&mut std::io::Cursor::new(ET_PACKET_XZ), &mut data)
+                .map_err(|e| format!("decompress packet.dll: {e:?}"))?;
+            std::fs::write(&stub, &data).map_err(|e| format!("release packet.dll: {e}"))?;
+        }
+    }
     #[cfg(windows)] { Ok(dir.join("easytier-core.exe")) }
     #[cfg(not(windows))]
     { let p = dir.join("easytier-core");
@@ -1050,13 +1081,36 @@ fn query_peers(sh: &Sh) -> Result<Vec<PeerInfo>, String> {
     query_peers_with(&cli)
 }
 fn query_peers_with(cli: &Path) -> Result<Vec<PeerInfo>, String> {
-    let out = no_window(&mut Command::new(cli))
+    // Spawn + 5s timeout + kill: a wedged cli (e.g. missing-dll dialog
+    // on old builds) must never pile up or block the device page.
+    let mut child = no_window(&mut Command::new(cli))
         .args(["-o", "json", "peer", "list"])
-        .output().map_err(|e| format!("easytier-cli: {e}"))?;
-    if !out.status.success() {
-        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+        .stdout(Stdio::piped()).stderr(Stdio::piped())
+        .spawn().map_err(|e| format!("easytier-cli: {e}"))?;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("easytier-cli 查询超时（5s），已终止".into());
+            }
+            Err(e) => return Err(format!("easytier-cli: {e}")),
+        }
+    };
+    let mut stdout = Vec::new();
+    let mut stderr = Vec::new();
+    if let Some(mut o) = child.stdout.take() { let _ = o.read_to_end(&mut stdout); }
+    if let Some(mut e) = child.stderr.take() { let _ = e.read_to_end(&mut stderr); }
+    if !status.success() {
+        let msg = String::from_utf8_lossy(&stderr).trim().to_string();
+        return Err(if msg.is_empty() { format!("easytier-cli 退出: {status}") } else { msg });
     }
-    let v: serde_json::Value = serde_json::from_slice(&out.stdout)
+    let v: serde_json::Value = serde_json::from_slice(&stdout)
         .map_err(|e| format!("peer list parse: {e}"))?;
     let get = |o: &serde_json::Value, k: &str| o[k].as_str().unwrap_or("").to_string();
     Ok(v.as_array().cloned().unwrap_or_default().iter().map(|o| PeerInfo {
@@ -1422,17 +1476,26 @@ impl eframe::App for App {
                     }
                     }); }
                 1 => {
-                    // refresh peers every 3s on a background thread
+                    // Refresh peers every 3s on a background thread, only
+                    // while EasyTier runs (querying while stopped spawned
+                    // easytier-cli for nothing and, without packet.dll,
+                    // stacked modal system-error dialogs). Single-flight:
+                    // never spawn a second query while one is in flight.
+                    let running = self.sh.lock().unwrap().et_child.is_some();
+                    static PEERS_BUSY: std::sync::atomic::AtomicBool =
+                        std::sync::atomic::AtomicBool::new(false);
                     let stale = self.peers_at.map(|t| t.elapsed() > Duration::from_secs(3))
                         .unwrap_or(true);
-                    if stale {
+                    if running && stale
+                        && !PEERS_BUSY.swap(true, std::sync::atomic::Ordering::SeqCst) {
                         self.peers_at = Some(Instant::now());
                         let (sh2, peers2) = (self.sh.clone(), self.peers.clone());
                         std::thread::spawn(move || {
-                            *peers2.lock().unwrap() = query_peers(&sh2);
+                            let r = query_peers(&sh2);
+                            *peers2.lock().unwrap() = r;
+                            PEERS_BUSY.store(false, std::sync::atomic::Ordering::SeqCst);
                         });
                     }
-                    let running = self.sh.lock().unwrap().et_child.is_some();
                     ui.horizontal(|ui| {
                         ui.label(egui::RichText::new("设备").size(20.0).strong());
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1830,6 +1893,16 @@ fn make_tray(ctx: egui::Context, sh: Sh) -> Option<tray_icon::TrayIcon> {
 }
 
 fn main() {
+    // Windows: suppress modal system-error dialogs (missing DLL etc.)
+    // for us and every child we spawn (easytier-core/cli inherit the
+    // error mode). A missing packet.dll used to pop a blocking dialog
+    // and freeze the GUI as "not responding".
+    #[cfg(windows)]
+    unsafe {
+        extern "system" { fn SetErrorMode(mode: u32) -> u32; }
+        // SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX
+        SetErrorMode(0x0001 | 0x8000);
+    }
     let args: Vec<String> = std::env::args().collect();
     let headless = args.iter().any(|a| a == "--serve");
     let exe_dir = std::env::current_exe().ok()
