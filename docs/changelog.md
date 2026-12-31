@@ -1,5 +1,13 @@
 # changelog
 
+## 未发布 (2027-01-01) SEO
+
+- 官网补 meta description/keywords/canonical、Open Graph、Twitter
+  Card、SoftwareApplication 结构化数据（JSON-LD）；新增
+  robots.txt 与 sitemap.xml，已部署并公网验证。
+- GitHub 仓库更新 description、homepage（easymuse.cn）与 topics
+  （ai-agent/muse/easytier/mcp/remote-access 等 12 个）。
+
 ## 未发布 (2027-01-01) 图标统一与签名准备
 
 - 图标统一：exe 资源、托盘、窗口共用蓝色同步箭头图标（原有）；
