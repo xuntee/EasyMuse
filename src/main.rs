@@ -36,13 +36,18 @@ struct Config {
     rules: Vec<Rule>,
     proxies: Vec<ProxyCfg>,
     easytier: EasyTierCfg,
+    #[serde(default)]
+    auto_start: bool, // start EasyTier on app launch
+    #[serde(default = "default_true")]
+    show_log: bool,   // show 日志 in nav
 }
+fn default_true() -> bool { true }
 impl Default for Config {
     fn default() -> Self {
         Config { port: 27185, workdir: String::new(), tokens: vec![], rules: vec![],
                  proxies: vec![ProxyCfg { name: "Fusion MCP".into(), listen_port: 27183,
                                            target: "127.0.0.1:27182".into() }],
-                 easytier: EasyTierCfg::default() }
+                 easytier: EasyTierCfg::default(), auto_start: false, show_log: true }
     }
 }
 
@@ -711,6 +716,44 @@ fn stop_easytier(sh: &Sh) {
 }
 
 // ---------------- GUI ----------------
+// ---- settings list rows (v0.4.3, reference: clean list UI) ----
+// One setting per row: title + description on the left, value /
+// toggle / control on the right, hairline divider underneath.
+fn section_title(ui: &mut egui::Ui, title: &str) {
+    ui.add_space(18.0);
+    ui.label(egui::RichText::new(title).size(13.0).strong()
+        .color(egui::Color32::from_rgb(0x8a, 0x8f, 0xa8)));
+    ui.add_space(2.0);
+}
+fn setting_row(ui: &mut egui::Ui, title: &str, desc: &str,
+               right: impl FnOnce(&mut egui::Ui)) {
+    ui.horizontal(|ui| {
+        ui.set_min_height(52.0);
+        ui.vertical(|ui| {
+            ui.add_space(8.0);
+            ui.label(egui::RichText::new(title).size(15.0));
+            if !desc.is_empty() {
+                ui.label(egui::RichText::new(desc).size(12.0).weak());
+            }
+        });
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), right);
+    });
+    ui.separator();
+}
+/// iOS-style toggle switch; returns true when flipped.
+fn toggle_switch(ui: &mut egui::Ui, on: &mut bool) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(
+        egui::vec2(48.0, 28.0), egui::Sense::click());
+    if resp.clicked() { *on = !*on; }
+    let col = if *on { egui::Color32::from_rgb(0x4a, 0x5f, 0xd6) }
+              else { egui::Color32::from_rgb(0xc8, 0xcc, 0xd8) };
+    ui.painter().rect_filled(rect, 14.0, col);
+    let cx = if *on { rect.right() - 14.0 } else { rect.left() + 14.0 };
+    ui.painter().circle_filled(egui::pos2(cx, rect.center().y), 11.0,
+                               egui::Color32::WHITE);
+    resp.clicked()
+}
+
 struct App {
     sh: Sh,
     tab: usize,
@@ -818,7 +861,10 @@ impl eframe::App for App {
             .frame(egui::Frame::none().fill(light).inner_margin(egui::Margin::same(8.0)))
             .show(ctx, |ui| {
                 ui.add_space(10.0);
+                let show_log = self.sh.lock().unwrap().cfg.show_log;
+                if !show_log && self.tab == 2 { self.tab = 1; }
                 for (i, name) in [(0usize, "主页"), (1, "设置"), (2, "日志")] {
+                    if i == 2 && !show_log { continue; }
                     let sel = self.tab == i;
                     let btn = egui::Button::new(
                         egui::RichText::new(name).size(15.0)
@@ -954,21 +1000,58 @@ impl eframe::App for App {
                     }); }
                 1 => {
                     egui::ScrollArea::vertical().show(ui, |ui| {
-                    ui.heading("设置");
-                    ui.add_space(6.0);
-                    let (wd, ips, port) = {
+                    ui.label(egui::RichText::new("设置").size(20.0).strong());
+                    ui.add_space(10.0);
+                    let (wd, ips, port, mut auto_start, mut show_log) = {
                         let s = self.sh.lock().unwrap();
                         (s.workdir(), s.bind_ips.iter().map(|i| i.to_string())
-                            .collect::<Vec<_>>().join(", "), s.cfg.port)
+                            .collect::<Vec<_>>().join(", "), s.cfg.port,
+                         s.cfg.auto_start, s.cfg.show_log)
                     };
-                    ui.label(format!("工作目录: {}", wd.display()));
-                    ui.label(format!("监听: {ips} : {port}"));
-                    ui.separator();
-                    ui.label(egui::RichText::new("Token").strong());
-                    ui.label("新 Token 名称:");
-                    ui.horizontal(|ui| {
-                        ui.add(egui::TextEdit::singleline(&mut self.new_token_name)
-                            .desired_width((ui.available_width() - 76.0).max(120.0)));
+                    // ---- 通用 ----
+                    section_title(ui, "通用");
+                    setting_row(ui, "自动组网", "应用打开时自动启动 EasyTier 组网", |ui| {
+                        if toggle_switch(ui, &mut auto_start) {
+                            self.sh.lock().unwrap().cfg.auto_start = auto_start;
+                            self.save_cfg();
+                        }
+                    });
+                    setting_row(ui, "显示日志页", "在导航栏中显示日志页面", |ui| {
+                        if toggle_switch(ui, &mut show_log) {
+                            self.sh.lock().unwrap().cfg.show_log = show_log;
+                            self.save_cfg();
+                        }
+                    });
+                    setting_row(ui, "工作目录", &wd.display().to_string(), |ui| {
+                        ui.label(egui::RichText::new("程序所在目录").size(13.0).weak());
+                    });
+                    setting_row(ui, "监听地址", &ips, |ui| {
+                        ui.label(egui::RichText::new(format!("端口 {port}")).size(13.0).weak());
+                    });
+                    setting_row(ui, "版本", "EasyMuse 桌面端", |ui| {
+                        ui.label(egui::RichText::new(concat!("v", env!("CARGO_PKG_VERSION")))
+                            .size(13.0).color(blue));
+                    });
+
+                    // ---- Token ----
+                    section_title(ui, "Token");
+                    let tokens: Vec<(String, String)> = {
+                        let s = self.sh.lock().unwrap();
+                        s.cfg.tokens.iter().map(|t| (t.name.clone(),
+                            format!("{}…{}", &t.token[..4.min(t.token.len())],
+                                    &t.token[t.token.len().saturating_sub(4)..]))).collect()
+                    };
+                    let mut del: Option<usize> = None;
+                    for (i, (name, masked)) in tokens.iter().enumerate() {
+                        setting_row(ui, name, masked, |ui| {
+                            if ui.button("删除").clicked() { del = Some(i); }
+                        });
+                    }
+                    if let Some(i) = del {
+                        self.sh.lock().unwrap().cfg.tokens.remove(i);
+                        self.save_cfg();
+                    }
+                    setting_row(ui, "添加 Token", "给 Muse 访问本机用的鉴权令牌", |ui| {
                         if ui.button("添加").clicked() {
                             let name = if self.new_token_name.trim().is_empty() {
                                 "default".to_string()
@@ -979,40 +1062,29 @@ impl eframe::App for App {
                             self.save_cfg();
                             self.new_token_name.clear();
                         }
+                        ui.add(egui::TextEdit::singleline(&mut self.new_token_name)
+                            .hint_text("名称").desired_width(150.0));
                     });
                     if !self.last_token.is_empty() {
-                        ui.add(egui::TextEdit::singleline(&mut self.last_token.clone())
-                            .desired_width(f32::INFINITY));
-                        if ui.button("复制新 Token").clicked() { ctx.copy_text(self.last_token.clone()); }
-                    }
-                    let tokens: Vec<(String, String)> = {
-                        let s = self.sh.lock().unwrap();
-                        s.cfg.tokens.iter().map(|t| (t.name.clone(),
-                            format!("{}…{}", &t.token[..4.min(t.token.len())],
-                                    &t.token[t.token.len().saturating_sub(4)..]))).collect()
-                    };
-                    let mut del: Option<usize> = None;
-                    for (i, (name, masked)) in tokens.iter().enumerate() {
-                        ui.horizontal(|ui| {
-                            ui.label(format!("{name}  {masked}"));
-                            if ui.button("删除").clicked() { del = Some(i); }
+                        setting_row(ui, "新 Token", "只显示这一次，复制保存好", |ui| {
+                            if ui.button("复制").clicked() { ctx.copy_text(self.last_token.clone()); }
+                            ui.add(egui::TextEdit::singleline(&mut self.last_token.clone())
+                                .desired_width(220.0));
                         });
                     }
-                    if let Some(i) = del {
-                        self.sh.lock().unwrap().cfg.tokens.remove(i);
-                        self.save_cfg();
-                    }
-                    ui.separator();
-                    ui.label(egui::RichText::new("已记住的目录外授权").strong());
+
+                    // ---- 目录外授权 ----
+                    section_title(ui, "已记住的目录外授权");
                     let rules: Vec<(String, String)> = {
                         let s = self.sh.lock().unwrap();
                         s.cfg.rules.iter().map(|r| (r.op.clone(), r.prefix.clone())).collect()
                     };
-                    if rules.is_empty() { ui.label("(无)"); }
+                    if rules.is_empty() {
+                        setting_row(ui, "无", "目录外操作会弹窗让你授权，可记住", |_ui| {});
+                    }
                     let mut delr: Option<usize> = None;
                     for (i, (op, prefix)) in rules.iter().enumerate() {
-                        ui.horizontal(|ui| {
-                            ui.label(format!("[{op}] {prefix}"));
+                        setting_row(ui, prefix, &format!("操作: {op}"), |ui| {
                             if ui.button("删除").clicked() { delr = Some(i); }
                         });
                     }
@@ -1020,13 +1092,14 @@ impl eframe::App for App {
                         self.sh.lock().unwrap().cfg.rules.remove(i);
                         self.save_cfg();
                     }
-                    ui.separator();
-                    ui.label(egui::RichText::new("本地代理").strong());
+
+                    // ---- 本地代理 ----
+                    section_title(ui, "本地代理");
                     let proxies: Vec<ProxyCfg> = self.sh.lock().unwrap().cfg.proxies.clone();
                     let mut delp: Option<usize> = None;
                     for (i, p) in proxies.iter().enumerate() {
-                        ui.horizontal(|ui| {
-                            ui.label(format!("{} :{} -> {}", p.name, p.listen_port, p.target));
+                        setting_row(ui, &p.name,
+                            &format!("虚拟 IP :{} 转发到 {}", p.listen_port, p.target), |ui| {
                             if ui.button("删除").clicked() { delp = Some(i); }
                         });
                     }
@@ -1034,36 +1107,45 @@ impl eframe::App for App {
                         self.sh.lock().unwrap().cfg.proxies.remove(i);
                         self.save_cfg();
                     }
-                    ui.label("名称:");
-                    ui.add(egui::TextEdit::singleline(&mut self.proxy_name)
-                        .desired_width(f32::INFINITY));
-                    ui.label("端口:");
-                    ui.add(egui::TextEdit::singleline(&mut self.proxy_port)
-                        .desired_width(f32::INFINITY));
-                    ui.label("目标:");
-                    ui.add(egui::TextEdit::singleline(&mut self.proxy_target)
-                        .desired_width(f32::INFINITY));
-                    if ui.button("添加代理").clicked() {
-                        if let Ok(port) = self.proxy_port.trim().parse::<u16>() {
-                            self.sh.lock().unwrap().cfg.proxies.push(ProxyCfg {
-                                name: self.proxy_name.clone(), listen_port: port,
-                                target: self.proxy_target.trim().to_string() });
-                            self.save_cfg();
-                            self.status = "代理已添加".into();
-                        } else { self.status = "端口不对".into(); }
-                    }
-                    ui.separator();
-                    ui.label(egui::RichText::new("EasyTier 高级").strong());
+                    setting_row(ui, "添加代理", "把本地服务（如 Fusion MCP）暴露到虚拟网", |ui| {
+                        if ui.button("添加代理").clicked() {
+                            if let Ok(port) = self.proxy_port.trim().parse::<u16>() {
+                                self.sh.lock().unwrap().cfg.proxies.push(ProxyCfg {
+                                    name: self.proxy_name.clone(), listen_port: port,
+                                    target: self.proxy_target.trim().to_string() });
+                                self.save_cfg();
+                                self.status = "代理已添加".into();
+                            } else { self.status = "端口不对".into(); }
+                        }
+                    });
+                    setting_row(ui, "代理名称", "", |ui| {
+                        ui.add(egui::TextEdit::singleline(&mut self.proxy_name)
+                            .desired_width(240.0));
+                    });
+                    setting_row(ui, "监听端口", "", |ui| {
+                        ui.add(egui::TextEdit::singleline(&mut self.proxy_port)
+                            .desired_width(240.0));
+                    });
+                    setting_row(ui, "目标地址", "本机地址:端口", |ui| {
+                        ui.add(egui::TextEdit::singleline(&mut self.proxy_target)
+                            .desired_width(240.0));
+                    });
+
+                    // ---- EasyTier 高级 ----
+                    section_title(ui, "EasyTier 高级");
                     let et = self.sh.lock().unwrap().cfg.easytier.clone();
                     let mut et2 = et.clone();
-                    for (label, field) in [("网络名:", &mut et2.network_name),
-                                           ("网络密钥:", &mut et2.secret),
-                                           ("节点:", &mut et2.peers),
-                                           ("主机名:", &mut et2.hostname),
-                                           ("虚拟 IP:", &mut et2.ipv4)] {
-                        ui.label(label);
-                        ui.add(egui::TextEdit::singleline(field)
-                            .desired_width(f32::INFINITY));
+                    for (title, desc, field) in [
+                        ("网络名", "相同网络名才能组同一网", &mut et2.network_name),
+                        ("网络密钥", "一键开局自动生成", &mut et2.secret),
+                        ("节点", "逗号分隔，空 = 公共节点", &mut et2.peers),
+                        ("主机名", "空 = 本机名", &mut et2.hostname),
+                        ("虚拟 IP", "空 = 自动分配", &mut et2.ipv4),
+                    ] {
+                        setting_row(ui, title, desc, |ui| {
+                            ui.add(egui::TextEdit::singleline(field)
+                                .desired_width(240.0));
+                        });
                     }
                     if et2.network_name != et.network_name || et2.secret != et.secret
                         || et2.peers != et.peers || et2.hostname != et.hostname
@@ -1072,7 +1154,10 @@ impl eframe::App for App {
                         self.save_cfg();
                         self.pair_code.clear();
                     }
-                    if !self.status.is_empty() { ui.label(&self.status); }
+                    if !self.status.is_empty() {
+                        ui.add_space(10.0);
+                        ui.label(&self.status);
+                    }
                     });
                 }
                 _ => {
@@ -1194,6 +1279,16 @@ fn main() {
     }
     start_server(&shared);
     start_proxies(&shared);
+    if !headless {
+        let auto = { let s = shared.lock().unwrap();
+                     s.cfg.auto_start && !s.cfg.easytier.network_name.trim().is_empty() };
+        if auto {
+            match start_easytier(&shared) {
+                Ok(_) => shared.lock().unwrap().log("auto-start EasyTier".into()),
+                Err(e) => shared.lock().unwrap().log(format!("auto-start failed: {e}")),
+            }
+        }
+    }
 
     if headless {
         loop { std::thread::sleep(Duration::from_secs(3600)); }
