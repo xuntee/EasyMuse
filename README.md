@@ -1,56 +1,85 @@
-# EasyMuse
+# EasyMuse.cn
 
-Rust 小工具（参考 QCCOM 的 egui 单文件形态）：任务栏托盘 + 小窗口，没有大黑框。
-Muse 通过它读写你电脑文件、执行命令、转发本地服务（MCP），不用每次复制文件。
+[中文](#中文) · [English](#english) · [Website / 官网](https://easymuse.cn) · [Releases](https://github.com/xuntee/EasyMuse/releases)
 
-## 用法
+## 中文
 
-1. 把 `EasyMuse.exe` 放到你想当工作目录的文件夹（**默认工作目录 = 程序所在目录**），双击运行。
-2. 首次自动生成 Token，窗口「授权」页可添加/删除 Token；把 Token 发给 Muse一次。
-3. 关闭窗口 = 最小化到托盘；托盘图标右键「打开 / 退出」。
-4. 组网二选一：
-   - **EasyTier 一键开局（推荐，一个文件）**：核心已内置在 EasyMuse.exe 里。
-     右键**以管理员身份运行**，到「EasyTier」页填一个网络名（自己定），
-     点「一键开局」，把生成的一行配对码发给 Muse，粘贴即可加入同一网络。
-     组网后虚拟 IP 自动绑上，不用重启。
-   - Tailscale：已装的话 EasyMuse 自动绑 `100.x` IP，不用配置。
+EasyMuse 是一个 Rust 编写的单文件小工具：任务栏托盘 + 简洁窗口，让你的 Muse 通过虚拟网络安全地访问本机文件、执行命令，并转发只支持本地访问的服务（如 MCP），不用反复复制文件。
 
-## 权限模型
+### 快速开始
 
-- **工作目录内**：文件读写、执行命令直接放行。
-- **工作目录外**：弹窗授权——允许一次 / 允许并记住 / 拒绝。记住的规则在「授权」页可删除。
-- 只监听虚拟网卡 IP（Tailscale `100.64/10`、EasyTier `10.144.144/24`）+ 本机 `127.0.0.1`，**不绑 0.0.0.0**，公网/局域网连不上。
-- 每个请求必须带 Token（`X-Muse-Token` 头），错 Token 401。
+1. 从 [easymuse.cn](https://easymuse.cn) 下载对应平台版本。
+2. 把程序放到想作为工作目录的文件夹，运行它（Windows 需右键「以管理员身份运行」以创建虚拟网卡）。
+3. 点击主页大圆「一键开局」，复制配对码发给你的 Muse，它加入同一网络后即可操作。配对码包含凭据，请勿公开分享。
+4. 关闭窗口会最小化到托盘；托盘菜单可重新打开或退出。
 
-## 本地代理（MCP 等）
+### 权限模型
 
-「代理」页配置 TCP 转发，默认一条：`27183 -> 127.0.0.1:27182`（Fusion MCP）。
-Muse 连虚拟 IP 的 27183 就等于连你本机 27182，其它只支持本地访问的 MCP/服务同理加一条。
-代理只绑虚拟网卡+本机；增删 1 秒内生效。
+- Token 分三档：只读 / 读写 / 执行。新建与配对码 Token 默认只读，在设置页逐档提升；执行档等于完全控制本机，请谨慎授予。
+- 工作目录内按 Token 权限放行；目录外操作弹窗授权（允许一次 / 允许并记住 / 拒绝），记住的规则可删除。
+- 路径经 canonicalize 判界，符号链接逃逸会被拒绝。
+- API 只监听虚拟网卡 IP 与 `127.0.0.1`，不绑 `0.0.0.0`；每个请求必须带 Token，未鉴权 `/health` 只返回 `{"ok":true}`。
+- 本地代理把虚拟网端口转发到本机服务（如 Fusion MCP），只绑虚拟网卡与本机。
 
-## 接口（Muse 侧 tools/client.py）
+### 配置与更新
+
+配置统一放在 Windows `%APPDATA%\EasyMuse` 或 Linux `~/.config/easymuse`，不在运行目录。启动时检查 easymuse.cn 的新版，自动下载并校验 SHA256，弹窗确认后替换并自动重启。
+
+### 安全说明
+
+- 本项目为个人开源项目（MIT），二进制目前未做代码签名，请下载后对照官网公布的 SHA256SUMS 校验，并审查源码后再运行。
+- 内嵌官方 EasyTier v2.7.2 core 创建虚拟网卡；公共节点 `public.easymuse.cn` 只做发现、不转发数据。
+- 不要把配对码、Token、网络密钥提交到仓库或公开渠道；泄露后请删除旧 Token 并重新一键开局生成新配对码。
+
+### 接口（Muse 侧 `tools/client.py`）
 
 - `GET /health`
-- `GET /list?path=`、`GET /read?path=`、`PUT /write?path=`（相对路径以工作目录为根）
-- `POST /exec` JSON `{command, cwd, timeout_secs}`
+- `GET /list?path=`、`GET /read?path=`、`PUT /write?path=`
+- `POST /exec`，JSON `{command, cwd, timeout_secs}`
 
-## 配置
+### 构建
 
-统一配置目录（不在运行目录）：Windows `%APPDATA%\EasyMuse`、
-Linux `~/.config/easymuse`。`EasyMuse.json`（端口默认 27185、工作目录
-空=程序目录、Token、授权规则、代理、EasyTier 网络名/密钥/节点）、
-`bin/`（释放的 easytier-core）、`updates/`（自动下载的新版）都在里面。
-旧版运行目录的 EasyMuse.json 首次启动自动迁移。
-启动自动检查更新（easymuse.cn/version.json），有新版自动下载校验，
-弹窗确认后自动重启到新版。
+assets/ 二进制不入 git。重编前从官方 EasyTier release 取 easytier-core / cli / wintun.dll 放回 assets/，跑 `tools/pack-assets.py`，再 `cargo build --release`（Windows 交叉编译见 `tools/build-windows.sh`）。
 
-## EasyTier 集成方式说明
+## English
 
-v0.3.1 起内嵌官方全量 `easytier-core`（v2.7.2，支持 TCP 打洞；mini
-编译期裁掉 TCP 打洞，云端 UDP 又被拦，UDP 打洞走不通，故换回全量
-试 TCP 打洞直连）+ `wintun.dll`，XZ 压缩嵌入单文件
-（Windows 约 10.5MB，Linux 约 12.8MB），启动组网时解压释放到
-配置目录 `bin/` 并生成 TOML 配置拉起。assets/ 二进制不入 git，
-重编前从官方 EasyTier release 放回 assets/（easytier-core.exe /
-easytier-core-linux / wintun.dll）并跑 `tools/pack-assets.py`，
-交叉编译用 `tools/build-windows.sh`。
+EasyMuse is a small single-file Rust tool — system tray plus a clean window — that lets your Muse securely reach local files, run commands, and forward localhost-only services (such as MCP servers) over a virtual network, without copying files back and forth.
+
+### Quick start
+
+1. Download your platform build from [easymuse.cn](https://easymuse.cn).
+2. Put the program in the folder you want as the working directory and run it (on Windows, run as administrator so it can create the virtual NIC).
+3. Click the big circle to start networking, copy the pairing code and send it to your Muse. Once it joins the same network it can operate. The pairing code contains credentials — never share it publicly.
+4. Closing the window minimizes to the tray; use the tray menu to reopen or quit.
+
+### Permission model
+
+- Tokens have three scopes: read-only / read-write / execute. New and pairing-code tokens default to read-only and are promoted step by step in Settings; the execute scope means full control of the machine — grant it carefully.
+- Inside the working directory, access follows the token scope. Outside it, a dialog asks for approval (allow once / allow and remember / deny); remembered rules can be removed.
+- Paths are canonicalized before boundary checks, so symlink escapes are rejected.
+- The API listens only on virtual-NIC IPs and `127.0.0.1`, never `0.0.0.0`. Every request needs a token; unauthenticated `/health` returns only `{"ok":true}`.
+- The local proxy forwards virtual-network ports to localhost services (e.g. Fusion MCP), bound to the virtual NIC and localhost only.
+
+### Config & updates
+
+Config lives in `%APPDATA%\EasyMuse` on Windows or `~/.config/easymuse` on Linux, not in the run directory. On startup it checks easymuse.cn for a new version, downloads and verifies SHA256, and after your confirmation replaces itself and restarts.
+
+### Security notes
+
+- Personal open-source project (MIT). Binaries are not code-signed yet; verify downloads against the published SHA256SUMS and review the source before running.
+- Embeds the official EasyTier v2.7.2 core for the virtual NIC; the public node `public.easymuse.cn` only does discovery and does not relay data.
+- Never commit pairing codes, tokens, or network secrets to a repo or public channel. If leaked, delete the old token and generate a new pairing code.
+
+### API (Muse side: `tools/client.py`)
+
+- `GET /health`
+- `GET /list?path=`, `GET /read?path=`, `PUT /write?path=`
+- `POST /exec` with JSON `{command, cwd, timeout_secs}`
+
+### Building
+
+Binaries under assets/ are not in git. Before rebuilding, fetch easytier-core / cli / wintun.dll from the official EasyTier release into assets/, run `tools/pack-assets.py`, then `cargo build --release` (see `tools/build-windows.sh` for Windows cross-compilation).
+
+## License
+
+MIT

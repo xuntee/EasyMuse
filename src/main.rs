@@ -905,8 +905,8 @@ fn easytier_toml(et: &EasyTierCfg) -> String {
     for peer in peers {
         toml += &format!("[[peer]]\nuri = {}\n", q(peer));
     }
-    // Virtual NIC name EM_<network suffix> (user spec), e.g. muse-85c726
-    // -> EM_85c726. Must live under [flags]: top-level dev_name is silently
+    // Virtual NIC name EM_<network suffix> (user spec), e.g. muse-<suffix>
+    // -> EM_<suffix>. Must live under [flags]: top-level dev_name is silently
     // dropped by easytier-core (verified: normalized config log shows it
     // only under [flags]; top-level gave tun dev="et_1" on Windows).
     let suffix: String = et.network_name.trim().rsplit('-').next().unwrap_or("")

@@ -1,6 +1,11 @@
 # changelog
 
-## v0.5.1 (2027-01-01) P0/P1 安全收紧（莫小妹定稿方案）
+## 未发布 (2027-01-01) 开源脱敏与双语 README
+
+- 全历史敏感信息扫描：无 Token/密钥/配对码/个人邮箱入仓（配对凭据文件在 .gitignore，从未被跟踪）；清理文档中的示例网络名、服务器主机名、社区节点 IP 与个人称呼。
+- README 中英文双语；官网/agent.txt 补 GitHub 源码链接。
+
+## v0.5.1 (2027-01-01) P0/P1 安全收紧（外部审查者定稿方案）
 - 路径 canonicalize 后判界：符号链接/junction 指向工作目录外
   不再绕过授权（实测 403）；记住的规则同样按 canonical 前缀判。
 - /health 未鉴权只回 {"ok":true}，不再泄露工作目录/绑定 IP；
@@ -19,7 +24,7 @@
   逃逸 403、坏 Host 403、配置黑名单 403、只读 Token 写/exec 403。
 
 ## site 安全审查应对 (2027-01-01)
-- 莫小妹反馈 agent.txt 中文乱码、发布者/签名/哈希/权限无法核实，
+- 外部审查者反馈 agent.txt 中文乱码、发布者/签名/哈希/权限无法核实，
   拒绝下载加入。根源：响应头 Content-Type: text/plain 无 charset。
 - agent.txt 重写为 UTF-8 明文可审查版（带 BOM）：先审查再决定、
   未签名明示、v0.5.0 双平台 SHA256、权限边界、配对码=凭据与
@@ -45,7 +50,7 @@
   缓存；主页状态单次加锁快照；visuals 只设置一次；重绘 500ms->1s；
   网卡扫描 ipconfig 改自适应（无虚拟 IP 时 3s、有后 15s）。
 - 官网改大气简洁：大标题 + 下载按钮 + 三步 + 一键复制，删啰嗦说明；
-  一键复制提示写清楚（莫小妹看不懂原句）：「请访问
+  一键复制提示写清楚（外部审查者看不懂原句）：「请访问
   https://easymuse.cn/agent.txt，按里面的说明帮我下载 EasyMuse，
   并加入我发给你的配对码网络。」agent.txt 开头同步写明 Muse 的任务。
   新增 version.json 更新清单，下载链接带 v0.5.0 版本号。
@@ -61,7 +66,7 @@
 ## v0.4.5 (2027-01-01)
 - 修虚拟网卡名不生效（实机为 et_1）：dev_name 原写 TOML 顶层被
   easytier-core 静默丢弃，须放 [flags] 段。已用内嵌 core 实测
-  归一化配置日志：[flags] 下 dev_name = "EM_85c726" 生效，
+  归一化配置日志：[flags] 下 dev_name = "EM_<suffix>" 生效，
   顶层无此行。网卡名 EM_<网络名后缀>。
 
 ## v0.4.4 (2027-01-01)
@@ -108,14 +113,14 @@
   捕获进日志页（[et] 前缀，原 Stdio::null 全吞）；启动失败/进程
   退出原因明示主页红字；非管理员主页强提示横幅；TUN 检测看门狗
   20s 无虚拟 IP 明示原因（非管理员/节点不可达）。
-- 虚拟网卡名 EM_<网络名后缀>（用户定，如 muse-85c726 -> EM_85c726），
+- 虚拟网卡名 EM_<网络名后缀>（用户定，如 muse-<suffix> -> EM_<suffix>），
   TOML dev_name 设置。
 - build.rs llvm-rc 候选改工具链优先（系统 llvm-rc 缺 windows.h
   曾导致图标/版本资源丢失警告）。Win+Linux 编译部署 easymuse.cn。
 
 ## v0.3.1 (2027-01-01)
 - 换全量 easytier-core 试 TCP 打洞：mini 编译期裁掉 TCP 打洞
-  （配置开不了），云端 UDP 出站被拦（开关开了仍 EPERM，莫小妹
+  （配置开不了），云端 UDP 出站被拦（开关开了仍 EPERM，外部审查者
   同样），UDP 打洞走不通，只能中继。用户决定搞全量试 TCP 打洞。
 - 内嵌官方 easytier-core v2.7.2 XZ 压缩：Win core.exe
   23,733,760 -> xz 6,840,504，EasyMuse.exe 5,624,832 ->
@@ -157,7 +162,7 @@
   easytier-core.exe 作 sidecar 时同一 TOML 也能用。
 - 验证：cargo test 3 过（XZ 往返、TOML dhcp/静态 IP 生成）；Linux 版
   easytier-mini 用同一 TOML 格式实测加入测试网络、TCP 隧道连公共
-  节点、DHCP 分到 10.126.126.159（云端容器无 TUN 权限、地址没
+  节点、DHCP 分到 10.x.x.x（云端容器无 TUN 权限、地址没
   落到网卡，属已知限制，PC 管理员运行不受影响）；Windows 交叉编译
   PE32+ GUI 5,624,832 字节，版本资源 0.2.2，仅系统 DLL。
   未真机验证：黑框是否消失、mini 在 PC 上建 TUN 组网。
@@ -170,7 +175,7 @@
   wintun.dll e5da8447dc2c320edc0fc52fa01885c103de8c118481f683643cacc3220dafce。
   assets/ 二进制不入 git（.gitignore），重编前从官方 release 放回 assets/。
 - GUI「EasyTier」页改一键开局：用户填网络名（空则自动 muse-xxxxxx），
-  点按钮自动生成 ET 密钥、预置节点 tcp://38.147.105.194:11010、启动组网，
+  点按钮自动生成 ET 密钥、预置节点 tcp://<community-node>:11010、启动组网，
   并生成一行配对码 muse-sync://pair/<base64url(JSON)>（含网络名+ET密钥+
   节点+Token+端口）可复制，发给 Muse粘贴即可加入。高级字段保留可改。
 - 非管理员运行时 GUI 黄字提示右键以管理员身份运行（建虚拟网卡需要）。
@@ -217,5 +222,5 @@
 ## v0.3.0 (2027-01-01)
 - 重命名 muse-sync -> EasyMuse（exe/GUI/托盘/资源/配对码 EasyMuse://pair/配置 EasyMuse.json）
 - Linux 版：内嵌 easytier-mini-linux（官方 v2.7.2, sha256 5583db08e9b96a2b5c0ca5c9a6e1a39c1a5c16621db272d0a6a146bb4fc165da），单文件
-- 默认公共节点改 tcp://public.easymuse.cn:11010（自建 easytier-mini 公共节点，disable_relay_data 只发现不转发流量，systemd easymuse-public 自启，服务器 usa2.zbkit.com /opt/easymuse）
+- 默认公共节点改 tcp://public.easymuse.cn:11010（自建 easytier-mini 公共节点，disable_relay_data 只发现不转发流量，systemd easymuse-public 自启）
 - 静态产品页 site/index.html 部署 https://easymuse.cn（/www/wwwroot/easymuse.cn），含 Win/Linux 下载与一键复制 agent 说明
