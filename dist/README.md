@@ -9,7 +9,10 @@ Rust 小工具（参考 QCCOM 的 egui 单文件形态）：任务栏托盘 + �
 2. 首次自动生成 Token，窗口「授权」页可添加/删除 Token；把 Token 发给蕊蕊一次。
 3. 关闭窗口 = 最小化到托盘；托盘图标右键「打开 / 退出」。
 4. 组网二选一：
-   - **EasyTier（推荐，少装东西）**：解压可选包 `muse-sync-easytier.zip`，把 `easytier-core.exe` + `wintun.dll` 放到 muse-sync.exe 同目录；在 muse-sync「EasyTier」页填网络名/密钥（和蕊蕊约定同一组），点启动。建虚拟网卡通常需要**以管理员身份运行** muse-sync。组网后虚拟 IP 是 `10.144.144.x`；先组网再开 muse-sync，或组网后重启 muse-sync，它会自动绑上这个 IP。
+   - **EasyTier 一键开局（推荐，一个文件）**：核心已内置在 muse-sync.exe 里。
+     右键**以管理员身份运行**，到「EasyTier」页填一个网络名（自己定），
+     点「一键开局」，把生成的一行配对码发给蕊蕊，她粘贴即可加入同一网络。
+     组网后虚拟 IP 自动绑上，不用重启。
    - Tailscale：已装的话 muse-sync 自动绑 `100.x` IP，不用配置。
 
 ## 权限模型
@@ -40,6 +43,6 @@ GUI 里改的都会存这里。
 ## EasyTier 集成方式说明
 
 评估过把 easytier-core 作为 Rust crate 嵌入：依赖重（tokio 全家桶）、体积和编译时间大、
-API 不稳定。改走 **sidecar**：官方 `easytier-core.exe`（v2.7.2，22.6MB）+ `wintun.dll`
-放同目录，muse-sync GUI 管配置和启停。主包保持 3.3MB 单文件，EasyTier 单独可选包，
-用户不用自己去官网下载安装、不用装 Tailscale。
+API 不稳定。v0.2.0 起改把官方 `easytier-core.exe`（v2.7.2）+ `wintun.dll` 用
+include_bytes 嵌入 muse-sync.exe（单文件约 27MB），启动组网时释放到
+`.muse-sync-bin/` 再拉起。assets/ 二进制不入 git，重编前从官方 release 放回。

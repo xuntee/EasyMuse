@@ -1,3 +1,6 @@
 target/
 .token
 muse-sync.json
+assets/*.exe
+assets/*.dll
+tools/.pair.json

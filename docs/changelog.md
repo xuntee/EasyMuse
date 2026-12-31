@@ -1,5 +1,22 @@
 # changelog
 
+## v0.2.0 (2027-01-01)
+- EasyTier 一键开局：easytier-core.exe + wintun.dll 用 include_bytes 嵌入
+  muse-sync.exe 单文件（约 27MB），启动组网时释放到同目录 .muse-sync-bin/，
+  不再需要可选包/同目录放文件。嵌入二进制来自官方 v2.7.2，
+  sha256: easytier-core.exe e0b4c1fdb1041e179235451ad6433d691e4b2978e87e8c762db48cb7baa747a9，
+  wintun.dll e5da8447dc2c320edc0fc52fa01885c103de8c118481f683643cacc3220dafce。
+  assets/ 二进制不入 git（.gitignore），重编前从官方 release 放回 assets/。
+- GUI「EasyTier」页改一键开局：用户填网络名（空则自动 muse-xxxxxx），
+  点按钮自动生成 ET 密钥、预置节点 tcp://38.147.105.194:11010、启动组网，
+  并生成一行配对码 muse-sync://pair/<base64url(JSON)>（含网络名+ET密钥+
+  节点+Token+端口）可复制，发给蕊蕊粘贴即可加入。高级字段保留可改。
+- 非管理员运行时 GUI 黄字提示右键以管理员身份运行（建虚拟网卡需要）。
+- 服务/代理改为虚拟 IP 监听器：每 3 秒重扫，组网后新虚拟 IP 自动绑上，
+  不用重启 muse-sync。绑定范围增加 EasyTier 10.126.126/24（实测 DHCP 段）。
+- 蕊蕊侧 client.py 新增 pair/join：粘贴配对码解码存 .pair.json(0600)，
+  join 另启动云端 easytier-core（no-tun + socks5 11080）加入同一网络。
+
 ## v0.1.1 (2027-01-01)
 - 修 GUI 中文豆腐块：egui 默认字体无中文，启动时加载 Windows 系统中文字体
   （微软雅黑 msyh.ttc，回退 simhei/simsun/Deng），注册为 Proportional/Monospace

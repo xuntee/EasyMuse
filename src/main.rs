@@ -78,6 +78,20 @@ impl Shared {
 }
 type Sh = Arc<Mutex<Shared>>;
 
+// EasyTier core embedded into the single exe (Windows build). Released to
+// <exe_dir>/.muse-sync-bin/ on first start. Source: official v2.7.2 release,
+// sha256 recorded in docs/changelog.md. Linux build keeps empty (sidecar path
+// still works for local testing).
+#[cfg(windows)]
+const ET_CORE: &[u8] = include_bytes!("../assets/easytier-core.exe");
+#[cfg(not(windows))]
+const ET_CORE: &[u8] = &[];
+#[cfg(windows)]
+const ET_WINTUN: &[u8] = include_bytes!("../assets/wintun.dll");
+#[cfg(not(windows))]
+const ET_WINTUN: &[u8] = &[];
+const DEFAULT_PEER: &str = "tcp://38.147.105.194:11010";
+
 fn gen_token() -> String {
     use rand::Rng;
     let mut rng = rand::thread_rng();
@@ -115,7 +129,7 @@ fn bind_ips() -> Vec<IpAddr> {
 fn push_virtual(ips: &mut Vec<IpAddr>, ip: Ipv4Addr) {
     let o = ip.octets();
     let tailscale = o[0] == 100 && (64..128).contains(&o[1]);
-    let easytier = o[0] == 10 && o[1] == 144 && o[2] == 144;
+    let easytier = o[0] == 10 && ((o[1] == 144 && o[2] == 144) || (o[1] == 126 && o[2] == 126));
     if (tailscale || easytier) && !ips.contains(&IpAddr::V4(ip)) {
         ips.push(IpAddr::V4(ip));
     }
@@ -343,8 +357,31 @@ fn handle(sh: &Sh, mut req: tiny_http::Request) {
 }
 
 fn start_server(sh: &Sh) {
-    let (port, ips) = { let s = sh.lock().unwrap(); (s.cfg.port, s.bind_ips.clone()) };
-    for ip in ips {
+    // Watcher: re-scan virtual IPs every 3s so an EasyTier network started
+    // after muse-sync gets bound without restarting the app.
+    let shw = sh.clone();
+    std::thread::spawn(move || {
+        let mut bound: HashSet<IpAddr> = HashSet::new();
+        loop {
+            let ips = bind_ips();
+            {
+                let mut s = shw.lock().unwrap();
+                if s.bind_ips != ips {
+                    s.log(format!("virtual IPs: {}",
+                        ips.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(", ")));
+                    s.bind_ips = ips.clone();
+                }
+            }
+            for ip in ips {
+                if bound.insert(ip) { serve_on(&shw, ip); }
+            }
+            std::thread::sleep(Duration::from_secs(3));
+        }
+    });
+}
+fn serve_on(sh: &Sh, ip: IpAddr) {
+    let port = sh.lock().unwrap().cfg.port;
+    for ip in [ip] {
         let addr = format!("{ip}:{port}");
         match tiny_http::Server::http(&addr) {
             Ok(server) => {
@@ -367,16 +404,15 @@ fn start_server(sh: &Sh) {
 fn start_proxies(sh: &Sh) {
     let sh2 = sh.clone();
     std::thread::spawn(move || {
-        let mut running: HashSet<u16> = HashSet::new();
+        let mut running: HashSet<(u16, IpAddr)> = HashSet::new();
         loop {
             let (proxies, ips) = {
                 let s = sh2.lock().unwrap();
                 (s.cfg.proxies.clone(), s.bind_ips.clone())
             };
             for p in &proxies {
-                if running.contains(&p.listen_port) { continue; }
-                running.insert(p.listen_port);
                 for ip in &ips {
+                    if !running.insert((p.listen_port, *ip)) { continue; }
                     let addr = format!("{ip}:{}", p.listen_port);
                     match TcpListener::bind(&addr) {
                         Ok(listener) => {
@@ -420,20 +456,77 @@ fn start_proxies(sh: &Sh) {
                     }
                 }
             }
-            running.retain(|port| proxies.iter().any(|p| p.listen_port == *port));
+            running.retain(|(port, _)| proxies.iter().any(|p| p.listen_port == *port));
             std::thread::sleep(Duration::from_secs(1));
         }
     });
 }
 
 fn easytier_exe(shared: &Shared) -> PathBuf { shared.exe_dir.join("easytier-core.exe") }
+
+/// Release embedded EasyTier core + wintun.dll to .muse-sync-bin/ (rewrite
+/// only when size differs). Returns the exe path to run.
+fn ensure_easytier(shared: &Shared) -> Result<PathBuf, String> {
+    if ET_CORE.is_empty() {
+        let exe = easytier_exe(shared);
+        if exe.exists() { return Ok(exe); }
+        return Err("embedded EasyTier not in this build and no easytier-core.exe beside muse-sync.exe".into());
+    }
+    let dir = shared.exe_dir.join(".muse-sync-bin");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    for (name, data) in [("easytier-core.exe", ET_CORE), ("wintun.dll", ET_WINTUN)] {
+        let path = dir.join(name);
+        let stale = std::fs::metadata(&path).map(|m| m.len() != data.len() as u64).unwrap_or(true);
+        if stale {
+            let tmp = dir.join(format!("{name}.tmp"));
+            std::fs::write(&tmp, data).map_err(|e| format!("release {name}: {e}"))?;
+            std::fs::rename(&tmp, &path).map_err(|e| format!("release {name}: {e}"))?;
+        }
+    }
+    Ok(dir.join("easytier-core.exe"))
+}
+
+fn is_admin() -> bool {
+    #[cfg(windows)]
+    {
+        Command::new("net").arg("session")
+            .stdout(Stdio::null()).stderr(Stdio::null())
+            .status().map(|s| s.success()).unwrap_or(false)
+    }
+    #[cfg(not(windows))]
+    { true }
+}
+
+// --- pairing code: one line, base64url(JSON{network,secret,peers,token,port})
+fn b64url_encode(data: &[u8]) -> String {
+    const T: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut out = String::new();
+    for chunk in data.chunks(3) {
+        let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
+        let n = ((b[0] as u32) << 16) | ((b[1] as u32) << 8) | b[2] as u32;
+        out.push(T[(n >> 18) as usize & 63] as char);
+        out.push(T[(n >> 12) as usize & 63] as char);
+        if chunk.len() > 1 { out.push(T[(n >> 6) as usize & 63] as char); }
+        if chunk.len() > 2 { out.push(T[n as usize & 63] as char); }
+    }
+    out
+}
+fn pairing_code(shared: &Shared) -> String {
+    let et = &shared.cfg.easytier;
+    let peers = if et.peers.trim().is_empty() { DEFAULT_PEER.to_string() } else { et.peers.trim().to_string() };
+    let token = shared.cfg.tokens.first().map(|t| t.token.clone()).unwrap_or_default();
+    let v = serde_json::json!({
+        "v": 1, "app": "muse-sync",
+        "network_name": et.network_name.trim(),
+        "secret": et.secret.trim(),
+        "peers": peers, "token": token, "port": shared.cfg.port,
+    });
+    format!("muse-sync://pair/{}", b64url_encode(v.to_string().as_bytes()))
+}
 fn start_easytier(sh: &Sh) -> Result<(), String> {
     let mut s = sh.lock().unwrap();
     if s.et_child.is_some() { return Err("already running".into()); }
-    let exe = easytier_exe(&s);
-    if !exe.exists() {
-        return Err(format!("{} not found (put easytier-core.exe + wintun.dll beside muse-sync.exe)", exe.display()));
-    }
+    let exe = ensure_easytier(&s)?;
     let et = s.cfg.easytier.clone();
     if et.network_name.trim().is_empty() || et.secret.trim().is_empty() {
         return Err("network name / secret required".into());
@@ -443,13 +536,13 @@ fn start_easytier(sh: &Sh) -> Result<(), String> {
               "--network-secret", et.secret.trim()]);
     let peers: Vec<&str> = et.peers.split(',').map(|x| x.trim()).filter(|x| !x.is_empty()).collect();
     if peers.is_empty() {
-        cmd.args(["-p", "tcp://public.easytier.top:11010"]);
+        cmd.args(["-p", DEFAULT_PEER]);
     } else {
         for p in peers { cmd.args(["-p", p]); }
     }
     if !et.hostname.trim().is_empty() { cmd.args(["--hostname", et.hostname.trim()]); }
     if !et.ipv4.trim().is_empty() { cmd.args(["--ipv4", et.ipv4.trim()]); }
-    cmd.current_dir(&s.exe_dir).stdout(Stdio::null()).stderr(Stdio::null());
+    cmd.current_dir(exe.parent().unwrap_or(&s.exe_dir)).stdout(Stdio::null()).stderr(Stdio::null());
     match cmd.spawn() {
         Ok(child) => { s.et_child = Some(child); s.log("EasyTier started".into()); Ok(()) }
         Err(e) => Err(e.to_string()),
@@ -470,6 +563,7 @@ struct App {
     proxy_port: String,
     proxy_target: String,
     status: String,
+    pair_code: String,
 #[cfg(windows)] _tray: Option<tray_icon::TrayIcon>,
     #[cfg(windows)] tray_menu: Option<tray_icon::menu::Menu>,
 }
@@ -663,20 +757,67 @@ impl eframe::App for App {
                     }
                 }
                 3 => {
-                    ui.heading("EasyTier 组网 (sidecar)");
-                    let (et, running, exe_exists) = {
-                        let s = self.sh.lock().unwrap();
-                        (s.cfg.easytier.clone(), s.et_child.is_some(), easytier_exe(&s).exists())
-                    };
-                    if !exe_exists {
+                    ui.heading("EasyTier 一键开局");
+                    ui.label("核心已内置在 muse-sync.exe 里，一个文件就行，不用再放 easytier-core.exe。");
+                    if !is_admin() {
                         ui.colored_label(egui::Color32::YELLOW,
-                            "未找到 easytier-core.exe：把 easytier-core.exe + wintun.dll 放到 muse-sync.exe 同目录 (可选包 muse-sync-easytier.zip)");
+                            "当前不是管理员运行：建虚拟网卡可能失败。右键 muse-sync.exe → 以管理员身份运行。");
                     }
+                    let (et, running) = {
+                        let s = self.sh.lock().unwrap();
+                        (s.cfg.easytier.clone(), s.et_child.is_some())
+                    };
                     let mut et2 = et.clone();
+                    ui.horizontal(|ui| {
+                        ui.label("网络名 (自己定一个，蕊蕊用同一个才能组网):");
+                        ui.text_edit_singleline(&mut et2.network_name);
+                    });
+                    if ui.add_enabled(!running, egui::Button::new("一键开局 (生成密钥 + 启动组网 + 生成配对码)")).clicked() {
+                        let mut s = self.sh.lock().unwrap();
+                        if !et2.network_name.trim().is_empty() {
+                            s.cfg.easytier.network_name = et2.network_name.trim().to_string();
+                        }
+                        if s.cfg.easytier.network_name.trim().is_empty() {
+                            s.cfg.easytier.network_name = format!("muse-{}", &gen_token()[..6]);
+                        }
+                        if s.cfg.easytier.secret.trim().is_empty() {
+                            s.cfg.easytier.secret = gen_token();
+                        }
+                        if s.cfg.easytier.peers.trim().is_empty() {
+                            s.cfg.easytier.peers = DEFAULT_PEER.to_string();
+                        }
+                        if s.cfg.tokens.is_empty() {
+                            let tok = gen_token();
+                            s.cfg.tokens.push(TokenEntry { name: "pairing".into(), token: tok });
+                        }
+                        s.save_to_disk();
+                        self.pair_code = pairing_code(&s);
+                        drop(s);
+                        self.status = match start_easytier(&self.sh) {
+                            Ok(_) => "已开局，EasyTier 启动中。把下面一行配对码发给蕊蕊，她粘贴即可加入。".into(),
+                            Err(e) => format!("配对码已生成，但启动失败: {e}"),
+                        };
+                    }
+                    if self.pair_code.is_empty() && !et.network_name.trim().is_empty() && !et.secret.trim().is_empty() {
+                        self.pair_code = pairing_code(&self.sh.lock().unwrap());
+                    }
+                    if !self.pair_code.is_empty() {
+                        ui.label("配对码 (一行，含网络名+ET密钥+节点+Token，发给蕊蕊):");
+                        ui.text_edit_singleline(&mut self.pair_code.clone());
+                        if ui.button("复制配对码").clicked() {
+                            ctx.copy_text(self.pair_code.clone());
+                            self.status = "配对码已复制".into();
+                        }
+                    }
+                    if running {
+                        ui.label("EasyTier 运行中。组网成功后虚拟 IP 自动绑上，不用重启 muse-sync。");
+                        if ui.button("停止 EasyTier").clicked() { stop_easytier(&self.sh); }
+                    }
+                    ui.separator();
+                    ui.label("高级 (一般不用改):");
                     egui::Grid::new("et").show(ui, |ui| {
-                        ui.label("网络名:"); ui.text_edit_singleline(&mut et2.network_name); ui.end_row();
                         ui.label("网络密钥:"); ui.text_edit_singleline(&mut et2.secret); ui.end_row();
-                        ui.label("节点 (逗号分隔, 空=公共节点):"); ui.text_edit_singleline(&mut et2.peers); ui.end_row();
+                        ui.label("节点 (逗号分隔):"); ui.text_edit_singleline(&mut et2.peers); ui.end_row();
                         ui.label("主机名:"); ui.text_edit_singleline(&mut et2.hostname); ui.end_row();
                         ui.label("虚拟 IP (空=自动):"); ui.text_edit_singleline(&mut et2.ipv4); ui.end_row();
                     });
@@ -685,12 +826,9 @@ impl eframe::App for App {
                         || et2.ipv4 != et.ipv4 {
                         self.sh.lock().unwrap().cfg.easytier = et2;
                         self.save_cfg();
+                        self.pair_code.clear();
                     }
-                    ui.label("注意: EasyTier 建虚拟网卡通常需要管理员权限运行 muse-sync。");
-                    ui.label("组网成功后虚拟 IP 在 10.144.144.x，muse-sync 重启后会自动绑上 (或先组网再开 muse-sync)。");
-                    if running {
-                        if ui.button("停止 EasyTier").clicked() { stop_easytier(&self.sh); }
-                    } else if ui.button("启动 EasyTier").clicked() {
+                    if !running && ui.button("按高级设置启动").clicked() {
                         self.status = match start_easytier(&self.sh) {
                             Ok(_) => "EasyTier 已启动".into(),
                             Err(e) => e,
@@ -776,7 +914,7 @@ fn main() {
     let app = App {
         sh: shared, tab: 0, new_token_name: String::new(), last_token: String::new(),
         proxy_name: String::new(), proxy_port: String::new(),
-        proxy_target: "127.0.0.1:".into(), status: String::new(),
+        proxy_target: "127.0.0.1:".into(), status: String::new(), pair_code: String::new(),
         #[cfg(windows)] _tray: tray,
         #[cfg(windows)] tray_menu: menu,
     };
