@@ -78,24 +78,46 @@ impl Shared {
 }
 type Sh = Arc<Mutex<Shared>>;
 
-// EasyTier core embedded into the single exe (Windows build). Released to
+// EasyTier core embedded XZ-compressed into the single exe (Windows build).
+// Decompressed and released to
 // <exe_dir>/.muse-sync-bin/ on first start. Source: official v2.7.2 release,
 // sha256 recorded in docs/changelog.md. Linux build keeps empty (sidecar path
 // still works for local testing).
+// Official easytier-mini v2.7.2 (core-only: TCP/UDP tunnels + TUN + UDP
+// hole punching + DHCP + AES-GCM; no web/quic/wireguard/kcp/fake-tcp/
+// magic-dns/socks5), embedded XZ-compressed (v0.2.2 slimming: full core
+// 23.7MB -> mini 5.6MB -> xz 2.0MB, muse-sync.exe 27.6MB -> ~5.7MB).
+// Regenerate with tools/pack-assets.py after replacing
+// assets/easytier-mini.exe / wintun.dll; raw lengths below must match.
 #[cfg(windows)]
-const ET_CORE: &[u8] = include_bytes!("../assets/easytier-core.exe");
+const ET_CORE_XZ: &[u8] = include_bytes!("../assets/easytier-mini.exe.xz");
 #[cfg(not(windows))]
-const ET_CORE: &[u8] = &[];
+const ET_CORE_XZ: &[u8] = &[];
 #[cfg(windows)]
-const ET_WINTUN: &[u8] = include_bytes!("../assets/wintun.dll");
+const ET_WINTUN_XZ: &[u8] = include_bytes!("../assets/wintun.dll.xz");
 #[cfg(not(windows))]
-const ET_WINTUN: &[u8] = &[];
+const ET_WINTUN_XZ: &[u8] = &[];
+const ET_CORE_RAW_LEN: u64 = 5566464;
+const ET_WINTUN_RAW_LEN: u64 = 427552;
 const DEFAULT_PEER: &str = "tcp://38.147.105.194:11010";
 
 fn gen_token() -> String {
     use rand::Rng;
     let mut rng = rand::thread_rng();
     (0..32).map(|_| format!("{:x}", rng.gen_range(0..16))).collect()
+}
+
+/// Hide the console window of every child process. muse-sync is a GUI
+/// subsystem exe (no console of its own), so any child (ipconfig every
+/// 3s, net session, cmd /C, easytier-core) would flash a black box
+/// without CREATE_NO_WINDOW.
+fn no_window(cmd: &mut Command) -> &mut Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    cmd
 }
 
 /// Virtual-network IPs we are willing to bind: Tailscale 100.64/10,
@@ -108,7 +130,7 @@ fn bind_ips() -> Vec<IpAddr> {
     // std has no API; shell out cheaply.
     #[cfg(windows)]
     {
-        if let Ok(out) = Command::new("ipconfig").output() {
+        if let Ok(out) = no_window(&mut Command::new("ipconfig")).output() {
             let text = String::from_utf8_lossy(&out.stdout);
             for tok in text.split(|c: char| !(c.is_ascii_digit() || c == '.')) {
                 if let Ok(ip) = tok.parse::<Ipv4Addr>() { push_virtual(&mut ips, ip); }
@@ -117,7 +139,7 @@ fn bind_ips() -> Vec<IpAddr> {
     }
     #[cfg(not(windows))]
     {
-        if let Ok(out) = Command::new("hostname").arg("-I").output() {
+        if let Ok(out) = no_window(Command::new("hostname").arg("-I")).output() {
             let text = String::from_utf8_lossy(&out.stdout);
             for tok in text.split_whitespace() {
                 if let Ok(ip) = tok.parse::<Ipv4Addr>() { push_virtual(&mut ips, ip); }
@@ -322,7 +344,7 @@ fn handle(sh: &Sh, mut req: tiny_http::Request) {
             } else {
                 let mut c = Command::new("sh"); c.args(["-c", &cmd]); c
             };
-            let child = command.current_dir(&cwd)
+            let child = no_window(&mut command).current_dir(&cwd)
                 .stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
             match child {
                 Ok(mut child) => {
@@ -462,34 +484,44 @@ fn start_proxies(sh: &Sh) {
     });
 }
 
-fn easytier_exe(shared: &Shared) -> PathBuf { shared.exe_dir.join("easytier-core.exe") }
+fn easytier_exe(shared: &Shared) -> PathBuf {
+    let mini = shared.exe_dir.join("easytier-mini.exe");
+    if mini.exists() { mini } else { shared.exe_dir.join("easytier-core.exe") }
+}
 
-/// Release embedded EasyTier core + wintun.dll to .muse-sync-bin/ (rewrite
+/// Release embedded easytier-mini + wintun.dll to .muse-sync-bin/ (rewrite
 /// only when size differs). Returns the exe path to run.
 fn ensure_easytier(shared: &Shared) -> Result<PathBuf, String> {
-    if ET_CORE.is_empty() {
+    if ET_CORE_XZ.is_empty() {
         let exe = easytier_exe(shared);
         if exe.exists() { return Ok(exe); }
-        return Err("embedded EasyTier not in this build and no easytier-core.exe beside muse-sync.exe".into());
+        return Err("embedded EasyTier not in this build and no easytier-mini.exe/easytier-core.exe beside muse-sync.exe".into());
     }
     let dir = shared.exe_dir.join(".muse-sync-bin");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    for (name, data) in [("easytier-core.exe", ET_CORE), ("wintun.dll", ET_WINTUN)] {
+    for (name, xz, raw_len) in [("easytier-mini.exe", ET_CORE_XZ, ET_CORE_RAW_LEN),
+                                ("wintun.dll", ET_WINTUN_XZ, ET_WINTUN_RAW_LEN)] {
         let path = dir.join(name);
-        let stale = std::fs::metadata(&path).map(|m| m.len() != data.len() as u64).unwrap_or(true);
+        let stale = std::fs::metadata(&path).map(|m| m.len() != raw_len).unwrap_or(true);
         if stale {
+            let mut data = Vec::with_capacity(raw_len as usize);
+            lzma_rs::xz_decompress(&mut std::io::Cursor::new(xz), &mut data)
+                .map_err(|e| format!("decompress {name}: {e:?}"))?;
+            if data.len() as u64 != raw_len {
+                return Err(format!("decompress {name}: size {} != {raw_len}", data.len()));
+            }
             let tmp = dir.join(format!("{name}.tmp"));
-            std::fs::write(&tmp, data).map_err(|e| format!("release {name}: {e}"))?;
+            std::fs::write(&tmp, &data).map_err(|e| format!("release {name}: {e}"))?;
             std::fs::rename(&tmp, &path).map_err(|e| format!("release {name}: {e}"))?;
         }
     }
-    Ok(dir.join("easytier-core.exe"))
+    Ok(dir.join("easytier-mini.exe"))
 }
 
 fn is_admin() -> bool {
     #[cfg(windows)]
     {
-        Command::new("net").arg("session")
+        no_window(Command::new("net").arg("session"))
             .stdout(Stdio::null()).stderr(Stdio::null())
             .status().map(|s| s.success()).unwrap_or(false)
     }
@@ -523,6 +555,29 @@ fn pairing_code(shared: &Shared) -> String {
     });
     format!("muse-sync://pair/{}", b64url_encode(v.to_string().as_bytes()))
 }
+/// TOML config for easytier-mini (full core accepts the same file).
+fn easytier_toml(et: &EasyTierCfg) -> String {
+    let peers: Vec<&str> = et.peers.split(',').map(|x| x.trim()).filter(|x| !x.is_empty()).collect();
+    let peers: Vec<&str> = if peers.is_empty() { vec![DEFAULT_PEER] } else { peers };
+    let q = |v: &str| serde_json::to_string(v).unwrap_or_else(|_| "\"\"".into());
+    let mut toml = String::from("instance_name = \"muse-sync\"\n");
+    if !et.hostname.trim().is_empty() {
+        toml += &format!("hostname = {}\n", q(et.hostname.trim()));
+    }
+    if et.ipv4.trim().is_empty() {
+        toml += "dhcp = true\n";
+    } else {
+        toml += &format!("ipv4 = {}\n", q(et.ipv4.trim()));
+    }
+    toml += "listeners = [\"tcp://0.0.0.0:11010\", \"udp://0.0.0.0:11010\"]\n";
+    toml += &format!("[network_identity]\nnetwork_name = {}\nnetwork_secret = {}\n",
+                     q(et.network_name.trim()), q(et.secret.trim()));
+    for peer in peers {
+        toml += &format!("[[peer]]\nuri = {}\n", q(peer));
+    }
+    toml
+}
+
 fn start_easytier(sh: &Sh) -> Result<(), String> {
     let mut s = sh.lock().unwrap();
     if s.et_child.is_some() { return Err("already running".into()); }
@@ -531,19 +586,15 @@ fn start_easytier(sh: &Sh) -> Result<(), String> {
     if et.network_name.trim().is_empty() || et.secret.trim().is_empty() {
         return Err("network name / secret required".into());
     }
+    // easytier-mini takes only --config <TOML>. The file holds the network
+    // secret; it lives in .muse-sync-bin/, same trust as muse-sync.json.
+    let toml = easytier_toml(&et);
+    let cfg_path = exe.parent().unwrap_or(&s.exe_dir).join("muse-sync-et.toml");
+    std::fs::write(&cfg_path, toml).map_err(|e| format!("write {}: {e}", cfg_path.display()))?;
     let mut cmd = Command::new(&exe);
-    cmd.args(["--network-name", et.network_name.trim(),
-              "--network-secret", et.secret.trim()]);
-    let peers: Vec<&str> = et.peers.split(',').map(|x| x.trim()).filter(|x| !x.is_empty()).collect();
-    if peers.is_empty() {
-        cmd.args(["-p", DEFAULT_PEER]);
-    } else {
-        for p in peers { cmd.args(["-p", p]); }
-    }
-    if !et.hostname.trim().is_empty() { cmd.args(["--hostname", et.hostname.trim()]); }
-    if !et.ipv4.trim().is_empty() { cmd.args(["--ipv4", et.ipv4.trim()]); }
+    cmd.arg("--config").arg(&cfg_path);
     cmd.current_dir(exe.parent().unwrap_or(&s.exe_dir)).stdout(Stdio::null()).stderr(Stdio::null());
-    match cmd.spawn() {
+    match no_window(&mut cmd).spawn() {
         Ok(child) => { s.et_child = Some(child); s.log("EasyTier started".into()); Ok(()) }
         Err(e) => Err(e.to_string()),
     }
@@ -1015,4 +1066,41 @@ fn setup_cjk_font(ctx: &egui::Context) {
         }
     }
     // No system CJK font found: keep egui defaults rather than failing to start.
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn xz_roundtrip() {
+        let raw = b"muse-sync easytier-mini payload".repeat(100);
+        let mut packed = Vec::new();
+        lzma_rs::xz_compress(&mut std::io::Cursor::new(&raw), &mut packed).unwrap();
+        let mut out = Vec::new();
+        lzma_rs::xz_decompress(&mut std::io::Cursor::new(&packed), &mut out).unwrap();
+        assert_eq!(out, raw);
+    }
+
+    #[test]
+    fn toml_dhcp_and_default_peer() {
+        let et = EasyTierCfg { network_name: "net".into(), secret: "s3cret".into(),
+                               ..Default::default() };
+        let t = easytier_toml(&et);
+        assert!(t.contains("dhcp = true"));
+        assert!(t.contains("network_name = \"net\""));
+        assert!(t.contains(DEFAULT_PEER));
+        assert!(t.contains("tcp://0.0.0.0:11010"));
+    }
+
+    #[test]
+    fn toml_static_ipv4_and_peers() {
+        let et = EasyTierCfg { network_name: "n".into(), secret: "x".into(),
+                               peers: "tcp://a:11010, udp://b:11010".into(),
+                               hostname: "pc".into(), ipv4: "10.126.126.9".into() };
+        let t = easytier_toml(&et);
+        assert!(t.contains("ipv4 = \"10.126.126.9\""));
+        assert!(t.contains("hostname = \"pc\""));
+        assert_eq!(t.matches("[[peer]]").count(), 2);
+    }
 }

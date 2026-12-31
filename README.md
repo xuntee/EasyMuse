@@ -42,7 +42,10 @@ GUI 里改的都会存这里。
 
 ## EasyTier 集成方式说明
 
-评估过把 easytier-core 作为 Rust crate 嵌入：依赖重（tokio 全家桶）、体积和编译时间大、
-API 不稳定。v0.2.0 起改把官方 `easytier-core.exe`（v2.7.2）+ `wintun.dll` 用
-include_bytes 嵌入 muse-sync.exe（单文件约 27MB），启动组网时释放到
-`.muse-sync-bin/` 再拉起。assets/ 二进制不入 git，重编前从官方 release 放回。
+v0.2.2 起内嵌官方 core-only 精简版 `easytier-mini`（v2.7.2，只保留 TCP/UDP
+组网 + TUN + UDP 打洞 + DHCP + AES-GCM，裁掉 web/quic/wireguard/kcp/
+fake-tcp/魔法 DNS 等）+ `wintun.dll`，XZ 压缩嵌入 muse-sync.exe
+（单文件约 5.6MB），启动组网时解压释放到 `.muse-sync-bin/` 并生成
+TOML 配置拉起。assets/ 二进制不入 git，重编前从官方 easytier-mini
+release 放回 assets/ 并跑 `tools/pack-assets.py`，交叉编译用
+`tools/build-windows.sh`。

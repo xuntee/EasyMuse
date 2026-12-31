@@ -6,8 +6,8 @@
 1 ICON "muse-sync.ico"
 
 VS_VERSION_INFO VERSIONINFO
- FILEVERSION 0,2,1,0
- PRODUCTVERSION 0,2,1,0
+ FILEVERSION 0,2,2,0
+ PRODUCTVERSION 0,2,2,0
  FILEFLAGSMASK 0x3fL
 #ifdef _DEBUG
  FILEFLAGS 0x1L
@@ -24,12 +24,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "Muse"
             VALUE "FileDescription", "muse-sync 托盘同步工具 (文件/命令/本地代理, EasyTier 组网)"
-            VALUE "FileVersion", "0.2.1"
+            VALUE "FileVersion", "0.2.2"
             VALUE "InternalName", "muse-sync"
             VALUE "LegalCopyright", "Copyright (c) Muse"
             VALUE "OriginalFilename", "muse-sync.exe"
             VALUE "ProductName", "muse-sync"
-            VALUE "ProductVersion", "0.2.1"
+            VALUE "ProductVersion", "0.2.2"
         END
     END
     BLOCK "VarFileInfo"

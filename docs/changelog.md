@@ -1,5 +1,38 @@
 # changelog
 
+## v0.2.2 (2027-01-01)
+- 修一直弹黑框：muse-sync 是 GUI 子系统 exe（无自有控制台），子进程
+  ipconfig（每 3 秒重扫虚拟 IP，主因）/ net session / cmd /C /
+  easytier 拉起都没隐藏窗口。加统一 no_window() 给全部子进程加
+  CREATE_NO_WINDOW (0x08000000)。
+- 体积剥离 27.6MB -> 5.6MB：用户印象对了，官方有 core-only 精简版
+  easytier-mini（EasyTier/easytier-mini 仓库发版，源码在主仓库
+  easytier-contrib/easytier-mini）。只保留组网必需：TCP/UDP 隧道、
+  TUN、UDP 打洞/STUN、DHCP IPv4、AES-GCM、smoltcp、ICMP 代理；
+  裁掉 web 管理端/embed（本就是独立 easytier-web 二进制、从未进
+  core）、cli、WireGuard/VPN portal、WebSocket、QUIC、KCP、
+  FakeTCP、魔法 DNS、SOCKS5、zstd/lzo 压缩、UPnP、端点发现/DERP、
+  DHCPv6、TCP 打洞。tokio 仍在里面（无 no-tokio 版），
+  easytier-ffi 是 cdylib、体积同量级，不采用；UPX 不用（杀软误报
+  风险），改 XZ 压缩嵌入、首次组网时解压释放，释放出的仍是官方
+  二进制原样。
+  体积对比：全量 easytier-core.exe 23,733,760 -> easytier-mini.exe
+  5,566,464 -> XZ 嵌入 1,978,920；muse-sync.exe 27,608,064 ->
+  5,624,832。mini v2.7.2 windows 包 sha256 与官方 SHA256SUMS 一致
+  (zip 8c0286b3...)，easytier-mini.exe sha256
+  cf67b3645ca4b83932bf9e62a035c374883b04799f7117fe318c3773bb360ad8，
+  wintun.dll 不变 e5da8447...。assets 二进制与 .xz 均不入 git，
+  换版后跑 tools/pack-assets.py 并更新 src/main.rs 原始长度常量。
+- mini 只认 --config <TOML>：组网时生成 .muse-sync-bin/muse-sync-et.toml
+  （含网络密钥，与 muse-sync.json 同信任级）再拉起；同目录放全量
+  easytier-core.exe 作 sidecar 时同一 TOML 也能用。
+- 验证：cargo test 3 过（XZ 往返、TOML dhcp/静态 IP 生成）；Linux 版
+  easytier-mini 用同一 TOML 格式实测加入测试网络、TCP 隧道连公共
+  节点、DHCP 分到 10.126.126.159（云端容器无 TUN 权限、地址没
+  落到网卡，属已知限制，PC 管理员运行不受影响）；Windows 交叉编译
+  PE32+ GUI 5,624,832 字节，版本资源 0.2.2，仅系统 DLL。
+  未真机验证：黑框是否消失、mini 在 PC 上建 TUN 组网。
+
 ## v0.2.0 (2027-01-01)
 - EasyTier 一键开局：easytier-core.exe + wintun.dll 用 include_bytes 嵌入
   muse-sync.exe 单文件（约 27MB），启动组网时释放到同目录 .muse-sync-bin/，
