@@ -1,5 +1,13 @@
 # changelog
 
+## v0.4.1 (2027-01-01)
+- 修启动报错 `error: unexpected argument '--config' found`：v0.3.1 换
+  全量 easytier-core 后仍沿用 mini 的 `--config <TOML>`，全量 core
+  只认 `-c/--config-file <TOML>`（内嵌 core --help 实测）。改
+  `--config-file` 拉起，TOML 内容不变。Win+Linux 编译部署 easymuse.cn。
+- 修设置页输入框被截断挤压：标签上置、输入框全宽
+  （desired_width INFINITY），窗口默认加宽 520 -> 640、最小 560。
+
 ## v0.4.0 (2027-01-01)
 - 界面改版（用户参照简单干净的大圆状态界面，现界面啰嗦丑）：
   左侧导航主页/设置/日志，主页大圆状态（灰未连接播放键/橙组网中/

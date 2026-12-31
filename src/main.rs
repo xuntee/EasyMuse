@@ -613,13 +613,15 @@ fn start_easytier(sh: &Sh) -> Result<(), String> {
     if et.network_name.trim().is_empty() || et.secret.trim().is_empty() {
         return Err("network name / secret required".into());
     }
-    // easytier-core takes --config <TOML> (same file mini used). The file holds the network
-    // secret; it lives in .EasyMuse-bin/, same trust as EasyMuse.json.
+    // Full easytier-core takes -c/--config-file <TOML> (mini took --config;
+    // passing that to core fails: unexpected argument '--config'). The file
+    // holds the network secret; it lives in .EasyMuse-bin/, same trust as
+    // EasyMuse.json.
     let toml = easytier_toml(&et);
     let cfg_path = exe.parent().unwrap_or(&s.exe_dir).join("EasyMuse-et.toml");
     std::fs::write(&cfg_path, toml).map_err(|e| format!("write {}: {e}", cfg_path.display()))?;
     let mut cmd = Command::new(&exe);
-    cmd.arg("--config").arg(&cfg_path);
+    cmd.arg("--config-file").arg(&cfg_path);
     cmd.current_dir(exe.parent().unwrap_or(&s.exe_dir))
         .stdout(Stdio::piped()).stderr(Stdio::piped());
     match no_window(&mut cmd).spawn() {
@@ -951,8 +953,10 @@ impl eframe::App for App {
                     ui.label(format!("监听: {ips} : {port}"));
                     ui.separator();
                     ui.label(egui::RichText::new("Token").strong());
+                    ui.label("新 Token 名称:");
                     ui.horizontal(|ui| {
-                        ui.text_edit_singleline(&mut self.new_token_name);
+                        ui.add(egui::TextEdit::singleline(&mut self.new_token_name)
+                            .desired_width((ui.available_width() - 76.0).max(120.0)));
                         if ui.button("添加").clicked() {
                             let name = if self.new_token_name.trim().is_empty() {
                                 "default".to_string()
@@ -965,7 +969,8 @@ impl eframe::App for App {
                         }
                     });
                     if !self.last_token.is_empty() {
-                        ui.text_edit_singleline(&mut self.last_token.clone());
+                        ui.add(egui::TextEdit::singleline(&mut self.last_token.clone())
+                            .desired_width(f32::INFINITY));
                         if ui.button("复制新 Token").clicked() { ctx.copy_text(self.last_token.clone()); }
                     }
                     let tokens: Vec<(String, String)> = {
@@ -1017,13 +1022,15 @@ impl eframe::App for App {
                         self.sh.lock().unwrap().cfg.proxies.remove(i);
                         self.save_cfg();
                     }
-                    ui.horizontal(|ui| {
-                        ui.label("名称:"); ui.text_edit_singleline(&mut self.proxy_name);
-                    });
-                    ui.horizontal(|ui| {
-                        ui.label("端口:"); ui.text_edit_singleline(&mut self.proxy_port);
-                        ui.label("目标:"); ui.text_edit_singleline(&mut self.proxy_target);
-                    });
+                    ui.label("名称:");
+                    ui.add(egui::TextEdit::singleline(&mut self.proxy_name)
+                        .desired_width(f32::INFINITY));
+                    ui.label("端口:");
+                    ui.add(egui::TextEdit::singleline(&mut self.proxy_port)
+                        .desired_width(f32::INFINITY));
+                    ui.label("目标:");
+                    ui.add(egui::TextEdit::singleline(&mut self.proxy_target)
+                        .desired_width(f32::INFINITY));
                     if ui.button("添加代理").clicked() {
                         if let Ok(port) = self.proxy_port.trim().parse::<u16>() {
                             self.sh.lock().unwrap().cfg.proxies.push(ProxyCfg {
@@ -1037,13 +1044,15 @@ impl eframe::App for App {
                     ui.label(egui::RichText::new("EasyTier 高级").strong());
                     let et = self.sh.lock().unwrap().cfg.easytier.clone();
                     let mut et2 = et.clone();
-                    egui::Grid::new("et").show(ui, |ui| {
-                        ui.label("网络名:"); ui.text_edit_singleline(&mut et2.network_name); ui.end_row();
-                        ui.label("网络密钥:"); ui.text_edit_singleline(&mut et2.secret); ui.end_row();
-                        ui.label("节点:"); ui.text_edit_singleline(&mut et2.peers); ui.end_row();
-                        ui.label("主机名:"); ui.text_edit_singleline(&mut et2.hostname); ui.end_row();
-                        ui.label("虚拟 IP:"); ui.text_edit_singleline(&mut et2.ipv4); ui.end_row();
-                    });
+                    for (label, field) in [("网络名:", &mut et2.network_name),
+                                           ("网络密钥:", &mut et2.secret),
+                                           ("节点:", &mut et2.peers),
+                                           ("主机名:", &mut et2.hostname),
+                                           ("虚拟 IP:", &mut et2.ipv4)] {
+                        ui.label(label);
+                        ui.add(egui::TextEdit::singleline(field)
+                            .desired_width(f32::INFINITY));
+                    }
                     if et2.network_name != et.network_name || et2.secret != et.secret
                         || et2.peers != et.peers || et2.hostname != et.hostname
                         || et2.ipv4 != et.ipv4 {
@@ -1187,7 +1196,8 @@ fn main() {
     };
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([520.0, 560.0])
+            .with_inner_size([640.0, 600.0])
+            .with_min_inner_size([560.0, 520.0])
             .with_title("EasyMuse")
             .with_icon(egui::IconData {
                 rgba: ICON32.to_vec(), width: 32, height: 32,
