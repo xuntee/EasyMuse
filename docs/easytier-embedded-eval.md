@@ -78,5 +78,8 @@ wintun.dll 仍是运行时动态加载的驱动接口库，保留内嵌释放
 
 ## 状态
 
-Linux 路线已实测通；Windows 交叉编译未通（windivert 链接），
-是落地前的唯一硬阻塞。攻克后即可按上改造发 v0.6.0。
+已落地 v0.6.0（2027-01-01）：Windows 交叉编译攻通，根源是
+shim 误丢 -o 输出路径（/home/... 被当 MSVC flag）+ 反斜杠
+子目录路径；修正后 PoC 与主程序均编译成功，exe 无
+packet.dll 导入。主程序已按上改造：单进程、wintun 释放、
+tracing 日志转发、panic=unwind+catch_unwind。

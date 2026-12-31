@@ -1,6 +1,6 @@
 [package]
 name = "easymuse"
-version = "0.5.10"
+version = "0.6.0"
 edition = "2021"
 
 [dependencies]
@@ -12,6 +12,20 @@ serde_json = "1"
 rand = "0.8"
 lzma-rs = "0.3"
 png = "0.17"  # screenshot PNG encoding
+# EasyTier statically linked in-process (v0.6.0, single process).
+# Git tag v2.7.2 (crates.io is stale at 2.0.3); default-features off
+# excludes faketcp/pnet -> no packet.dll import. Feature set matches
+# the evaluated PoC; management-rpc + web-client provide the
+# instance manager and collect_network_infos_sync.
+easytier = { git = "https://github.com/EasyTier/EasyTier.git", tag = "v2.7.2", default-features = false, features = ["tun", "tcp-hole-punch", "management-rpc", "web-client", "socks5", "websocket", "quic", "kcp", "upnp", "zstd", "lzo", "wireguard", "magic-dns", "icmp-proxy", "endpoint-discovery", "extended-services", "logging", "tracing-log"] }
+easytier-core = { git = "https://github.com/EasyTier/EasyTier.git", tag = "v2.7.2", default-features = false }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
+uuid = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
+# rust-i18n-macro (via easytier) needs support's codegen items;
+# without this, feature unification leaves them cfg'd out.
+rust-i18n-support = { version = "4", features = ["codegen"] }
 # Built-in HTTPS for auto-update (no system curl.exe: 360 flags it)
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 webpki-roots = "1"
@@ -21,7 +35,7 @@ opt-level = "z"
 lto = true
 codegen-units = 1
 strip = true
-panic = "abort"
+panic = "unwind" # catch_unwind around in-process EasyTier
 
 [target.'cfg(windows)'.dependencies]
 tray-icon = "0.19"

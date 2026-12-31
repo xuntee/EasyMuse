@@ -12,13 +12,13 @@ EasyMuse 是一个 Rust 编写的单文件小工具：任务栏托盘 + 简洁�
 
 1. 从 [easymuse.cn](https://easymuse.cn) 下载对应平台版本。
 2. 把程序放到想作为工作目录的文件夹，运行它（Windows 需右键「以管理员身份运行」以创建虚拟网卡）。
-3. 把官网的一句话发给你的 Muse：它创建网络并把配对码发给你，你在主页「加入网络（导入配对码）」粘贴即可，Muse 随即能操作（Token 默认只读，在设置里逐档提升）。配对码包含凭据，请勿公开分享。
+3. 把官网的一句话发给你的 Muse：它创建网络并把配对码发给你，你在主页「加入网络（导入配对码）」粘贴即可，Muse 随即能操作（Token 默认只读，在「权限」页逐档提升）。配对码包含凭据，请勿公开分享。
    多台电脑同网：每台粘贴 Muse 的同一配对码即可。也可以反过来：点主页大圆「创建网络」，复制配对码发给 Muse 加入；第二台粘贴第一台的配对码加入同一网络（本机 Token 不变，导入后复制本机配对码发给 Muse）。
 4. 关闭窗口会最小化到托盘；托盘菜单可重新打开或退出。程序单实例运行，重复双击只会把已有窗口带到前面，不会多开。
 
 ### 权限模型
 
-- Token 分四档：只读 / 读写 / 执行 / 电脑控制。新建与配对码 Token 默认只读，在设置页逐档提升；执行档等于完全控制本机，电脑控制档另加截屏与鼠标键盘（仅 Windows），旧执行档不会自动获得，请谨慎授予。
+- Token 分四档：只读 / 读写 / 执行 / 电脑控制。新建与配对码 Token 默认只读，在「权限」页逐档提升；执行档等于完全控制本机，电脑控制档另加截屏与鼠标键盘（仅 Windows），旧执行档不会自动获得，请谨慎授予。
 - 工作目录内按 Token 权限放行；目录外操作弹窗授权（允许一次 / 允许并记住 / 拒绝），记住的规则可删除。
 - 路径经 canonicalize 判界，符号链接逃逸会被拒绝。
 - API 只监听虚拟网卡 IP 与 `127.0.0.1`，不绑 `0.0.0.0`；每个请求必须带 Token，未鉴权 `/health` 只返回 `{"ok":true}`。
@@ -31,7 +31,7 @@ EasyMuse 是一个 Rust 编写的单文件小工具：任务栏托盘 + 简洁�
 ### 安全说明
 
 - 本项目为个人开源项目（MIT），二进制目前未做代码签名，请下载后对照官网公布的 SHA256SUMS 校验，并审查源码后再运行。
-- 内嵌官方 EasyTier v2.7.2 core 创建虚拟网卡；公共节点 `public.easymuse.cn` 只做发现、不转发数据。
+- 内置官方 EasyTier v2.7.2 库（静态链接、单进程）创建虚拟网卡，不再释放 easytier-core/cli 子进程；仅 wintun.dll 驱动接口文件释放到配置目录；公共节点 `public.easymuse.cn` 只做发现、不转发数据。
 - 不要把配对码、Token、网络密钥提交到仓库或公开渠道；泄露后请删除旧 Token 并重新创建网络生成新配对码。
 
 ### 接口（Muse 侧 `tools/client.py`）
@@ -43,7 +43,7 @@ EasyMuse 是一个 Rust 编写的单文件小工具：任务栏托盘 + 简洁�
 
 ### 构建
 
-assets/ 二进制不入 git。重编前从官方 EasyTier release 取 easytier-core / cli / wintun.dll 放回 assets/，跑 `tools/pack-assets.py`，再 `cargo build --release`（Windows 交叉编译见 `tools/build-windows.sh`）。
+EasyTier 以 git 依赖（tag v2.7.2）静态链接进单文件，构建需 protoc（easytier-proto 代码生成）。assets/ 二进制不入 git：重编前从官方 EasyTier release 取 wintun.dll 放回 assets/，跑 `tools/pack-assets.py`，再 `cargo build --release`（Windows 交叉编译见 `tools/build-windows.sh`，含 windivert 的 MSVC 参数翻译 shim `tools/clang-msvc-shim.py`）。
 
 ## English
 
@@ -72,7 +72,7 @@ Config lives in `%APPDATA%\EasyMuse` on Windows or `~/.config/easymuse` on Linux
 ### Security notes
 
 - Personal open-source project (MIT). Binaries are not code-signed yet; verify downloads against the published SHA256SUMS and review the source before running.
-- Embeds the official EasyTier v2.7.2 core for the virtual NIC; the public node `public.easymuse.cn` only does discovery and does not relay data.
+- Statically links the official EasyTier v2.7.2 library in-process (single process, no easytier-core/cli child processes; only the wintun.dll driver-interface file is released to the config directory) for the virtual NIC; the public node `public.easymuse.cn` only does discovery and does not relay data.
 - Never commit pairing codes, tokens, or network secrets to a repo or public channel. If leaked, delete the old token and generate a new pairing code.
 
 ### API (Muse side: `tools/client.py`)
@@ -84,11 +84,14 @@ Config lives in `%APPDATA%\EasyMuse` on Windows or `~/.config/easymuse` on Linux
 
 ### Building
 
-Binaries under assets/ are not in git. Before rebuilding, fetch easytier-core / cli / wintun.dll from the official EasyTier release into assets/, run `tools/pack-assets.py`, then `cargo build --release` (see `tools/build-windows.sh` for Windows cross-compilation).
+EasyTier is statically linked as a git dependency (tag v2.7.2); building needs protoc for easytier-proto codegen. Binaries under assets/ are not in git: before rebuilding, fetch wintun.dll from the official EasyTier release into assets/, run `tools/pack-assets.py`, then `cargo build --release` (see `tools/build-windows.sh` for Windows cross-compilation, including the windivert MSVC-flag shim `tools/clang-msvc-shim.py`).
 
 ## License
 
-MIT
+MIT. EasyTier (statically linked, tag v2.7.2) is LGPL-3.0; its
+source is available at https://github.com/EasyTier/EasyTier and
+the exact revision is pinned in Cargo.lock. wintun.dll is from
+the official EasyTier release (Wintun, WireGuard LLC).
 
 
 ## Code signing policy

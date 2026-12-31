@@ -12,7 +12,7 @@ use std::collections::HashSet;
 use std::io::Read;
 use std::net::{IpAddr, Ipv4Addr, TcpListener, TcpStream};
 use std::path::{Component, Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -49,6 +49,25 @@ fn rule_op_label(op: &str) -> &'static str {
         "write" => "写入（含子目录和文件）",
         _ => "全部（含执行）",
     }
+}
+/// Strip the Windows verbatim prefix (\\?\C:\... / \\?\UNC\...)
+/// for display: canonicalize() produces it, users should not see it.
+fn display_path(path: &str) -> String {
+    if let Some(rest) = path.strip_prefix("\\\\?\\UNC\\") {
+        format!("\\\\{rest}")
+    } else if let Some(rest) = path.strip_prefix("\\\\?\\") {
+        rest.to_string()
+    } else {
+        path.to_string()
+    }
+}
+/// Open a directory in the OS file manager (Explorer / xdg-open).
+fn open_dir(path: &str) {
+    let clean = display_path(path);
+    #[cfg(windows)]
+    { let _ = Command::new("explorer").arg(&clean).spawn(); }
+    #[cfg(not(windows))]
+    { let _ = Command::new("xdg-open").arg(&clean).spawn(); }
 }
 /// Directory a remembered rule should cover for a requested path: the
 /// path itself when it is a directory, otherwise its parent directory.
@@ -131,7 +150,7 @@ struct Shared {
     next_id: u64,
     log: Vec<String>,
     bind_ips: Vec<IpAddr>,
-    et_child: Option<Child>,
+    et_instance: Option<uuid::Uuid>, // in-process EasyTier instance (v0.6.0)
     et_starting: bool, // start in progress (cleanup/wait), blocks re-entry
     et_retries: u32,   // auto-retries after "Failed to create adapter"
     et_started_at: Option<Instant>,
@@ -158,52 +177,19 @@ impl Shared {
 }
 type Sh = Arc<Mutex<Shared>>;
 
-// EasyTier core embedded XZ-compressed into the single exe (Windows build).
-// Decompressed and released to <config_dir>/bin/ on first start. Source: official v2.7.2 release,
-// sha256 recorded in docs/changelog.md. Linux build keeps empty (sidecar path
-// still works for local testing).
-// Official easytier-core v2.7.2 FULL build (v0.3.1: back from mini to
-// try TCP hole punching -- mini compiles TCP punching out, and cloud UDP
-// is blocked, so UDP punching cannot work from Muse cloud). Embedded
-// XZ-compressed: core.exe 23.7MB -> xz 6.8MB, EasyMuse.exe ~10MB.
-// Regenerate with tools/pack-assets.py after replacing
-// assets/easytier-core.exe / easytier-core-linux / wintun.dll; raw
-// lengths below must match.
-#[cfg(windows)]
-const ET_CORE_XZ: &[u8] = include_bytes!("../assets/easytier-core.exe.xz");
-#[cfg(target_os = "linux")]
-const ET_CORE_XZ: &[u8] = include_bytes!("../assets/easytier-core-linux.xz");
-#[cfg(not(any(windows, target_os = "linux")))]
-const ET_CORE_XZ: &[u8] = &[];
-#[cfg(windows)]
-const ET_CLI_XZ: &[u8] = include_bytes!("../assets/easytier-cli.exe.xz");
-#[cfg(target_os = "linux")]
-const ET_CLI_XZ: &[u8] = include_bytes!("../assets/easytier-cli-linux.xz");
-#[cfg(not(any(windows, target_os = "linux")))]
-const ET_CLI_XZ: &[u8] = &[];
-#[cfg(windows)]
-const ET_CLI_RAW_LEN: u64 = 6489600;
-#[cfg(not(windows))]
-const ET_CLI_RAW_LEN: u64 = 2407496;
+// EasyTier v2.7.2 is statically linked into this binary (v0.6.0,
+// single process: no easytier-core.exe child, no easytier-cli).
+// Selected features exclude faketcp/pnet, so there is no packet.dll
+// import and no packet.dll stub. Only wintun.dll (the TUN driver
+// interface, loaded at runtime) is still embedded XZ-compressed and
+// released to <config_dir>/bin/ on first start; SetDllDirectoryW
+// points the loader there. Regenerate with tools/pack-assets.py
+// after replacing assets/wintun.dll; raw length below must match.
 #[cfg(windows)]
 const ET_WINTUN_XZ: &[u8] = include_bytes!("../assets/wintun.dll.xz");
 #[cfg(not(windows))]
 const ET_WINTUN_XZ: &[u8] = &[];
-#[cfg(windows)]
-const ET_CORE_RAW_LEN: u64 = 23733760;
-#[cfg(not(windows))]
-const ET_CORE_RAW_LEN: u64 = 7913460;
 const ET_WINTUN_RAW_LEN: u64 = 427552;
-// packet.dll compatibility stub (tools/packet-stub.c, own MIT code):
-// official core/cli statically import packet.dll (pnet winpcap) and
-// Windows shows a modal "packet.dll not found" dialog on machines
-// without Npcap. Released next to core/cli only when no real
-// packet.dll exists in System32 / System32\Npcap (never shadow Npcap).
-#[cfg(windows)]
-const ET_PACKET_XZ: &[u8] = include_bytes!("../assets/packet.dll.xz");
-#[cfg(not(windows))]
-const ET_PACKET_XZ: &[u8] = &[];
-const ET_PACKET_RAW_LEN: u64 = 2048;
 const DEFAULT_PEER: &str = "tcp://public.easymuse.cn:11010";
 
 fn gen_token() -> String {
@@ -425,7 +411,7 @@ fn handle(sh: &Sh, mut req: tiny_http::Request) {
     if scope_rank(&scope) < need {
         return respond_json(req, 403, serde_json::json!({
             "error": "token scope insufficient", "scope": scope,
-            "hint": "在 EasyMuse 设置里给该 Token 提升权限（截屏/键鼠需最高档「电脑控制」）"}));
+            "hint": "在 EasyMuse「权限」页给该 Token 提升权限（截屏/键鼠需最高档「电脑控制」）"}));
     }
     match (method.as_str(), path_only.as_str()) {
         ("GET", "/list") => {
@@ -710,76 +696,107 @@ fn start_proxies(sh: &Sh) {
     });
 }
 
-fn easytier_exe(shared: &Shared) -> PathBuf {
-    #[cfg(windows)]
-    { let core = shared.exe_dir.join("easytier-core.exe");
-      if core.exists() { core } else { shared.exe_dir.join("easytier-mini.exe") } }
-    #[cfg(not(windows))]
-    { let core = shared.exe_dir.join("easytier-core");
-      if core.exists() { core } else { shared.exe_dir.join("easytier-mini") } }
-}
-
-/// Release embedded easytier-core (full, TCP hole punching) + wintun.dll to .EasyMuse-bin/ (rewrite
-/// only when size differs). Returns the exe path to run.
-fn ensure_easytier(shared: &Shared) -> Result<PathBuf, String> {
-    if ET_CORE_XZ.is_empty() {
-        let exe = easytier_exe(shared);
-        if exe.exists() { return Ok(exe); }
-        return Err("embedded EasyTier not in this build and no easytier-core.exe beside EasyMuse.exe".into());
-    }
+/// Release embedded wintun.dll to <config_dir>/bin/ (rewrite only
+/// when size differs) and point the DLL loader at that directory so
+/// the in-process EasyTier TUN code finds it by bare name. Also
+/// removes leftovers from pre-v0.6.0 installs (released core/cli,
+/// packet.dll stub, old ET toml with the network secret) once no
+/// old core process can be using them -- kill_orphan_core runs
+/// before start. Windows only; no-op elsewhere.
+fn ensure_wintun(shared: &Shared) -> Result<PathBuf, String> {
     let dir = shared.cfg_dir.join("bin");
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    #[cfg(windows)]
-    let files: &[(&str, &[u8], u64)] = &[("easytier-core.exe", ET_CORE_XZ, ET_CORE_RAW_LEN),
-                                ("easytier-cli.exe", ET_CLI_XZ, ET_CLI_RAW_LEN),
-                                ("wintun.dll", ET_WINTUN_XZ, ET_WINTUN_RAW_LEN)];
-    #[cfg(not(windows))]
-    let files: &[(&str, &[u8], u64)] = &[("easytier-core", ET_CORE_XZ, ET_CORE_RAW_LEN),
-                                ("easytier-cli", ET_CLI_XZ, ET_CLI_RAW_LEN)];
-    for (name, xz, raw_len) in files.iter().copied() {
-        let path = dir.join(name);
-        let stale = std::fs::metadata(&path).map(|m| m.len() != raw_len).unwrap_or(true);
-        if stale {
-            let mut data = Vec::with_capacity(raw_len as usize);
-            lzma_rs::xz_decompress(&mut std::io::Cursor::new(xz), &mut data)
-                .map_err(|e| format!("decompress {name}: {e:?}"))?;
-            if data.len() as u64 != raw_len {
-                return Err(format!("decompress {name}: size {} != {raw_len}", data.len()));
-            }
-            let tmp = dir.join(format!("{name}.tmp"));
-            std::fs::write(&tmp, &data).map_err(|e| format!("release {name}: {e}"))?;
-            std::fs::rename(&tmp, &path).map_err(|e| format!("release {name}: {e}"))?;
-        }
-    }
     #[cfg(windows)]
     {
-        // packet.dll stub: only when the system has no real one.
-        let sysroot = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into());
-        let real = ["System32\\Npcap\\packet.dll", "System32\\packet.dll"]
-            .iter().any(|rel| Path::new(&sysroot).join(rel).exists());
-        let stub = dir.join("packet.dll");
-        if real {
-            // Remove our stub if a previous run left one, so the real
-            // Npcap packet.dll is used; keep a user-placed real dll
-            // (different size) untouched.
-            if std::fs::metadata(&stub).map(|m| m.len() == ET_PACKET_RAW_LEN).unwrap_or(false) {
-                let _ = std::fs::remove_file(&stub);
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let path = dir.join("wintun.dll");
+        let stale = std::fs::metadata(&path).map(|m| m.len() != ET_WINTUN_RAW_LEN).unwrap_or(true);
+        if stale {
+            let mut data = Vec::with_capacity(ET_WINTUN_RAW_LEN as usize);
+            lzma_rs::xz_decompress(&mut std::io::Cursor::new(ET_WINTUN_XZ), &mut data)
+                .map_err(|e| format!("decompress wintun.dll: {e:?}"))?;
+            if data.len() as u64 != ET_WINTUN_RAW_LEN {
+                return Err(format!("decompress wintun.dll: size {} != {ET_WINTUN_RAW_LEN}", data.len()));
             }
-        } else if std::fs::metadata(&stub).map(|m| m.len() != ET_PACKET_RAW_LEN).unwrap_or(true) {
-            let mut data = Vec::with_capacity(ET_PACKET_RAW_LEN as usize);
-            lzma_rs::xz_decompress(&mut std::io::Cursor::new(ET_PACKET_XZ), &mut data)
-                .map_err(|e| format!("decompress packet.dll: {e:?}"))?;
-            std::fs::write(&stub, &data).map_err(|e| format!("release packet.dll: {e}"))?;
+            let tmp = dir.join("wintun.dll.tmp");
+            std::fs::write(&tmp, &data).map_err(|e| format!("release wintun.dll: {e}"))?;
+            std::fs::rename(&tmp, &path).map_err(|e| format!("release wintun.dll: {e}"))?;
         }
+        // Legacy cleanup (best effort): pre-v0.6.0 released binaries.
+        for name in ["easytier-core.exe", "easytier-cli.exe", "packet.dll",
+                     "EasyMuse-et.toml"] {
+            let _ = std::fs::remove_file(dir.join(name));
+        }
+        use std::os::windows::ffi::OsStrExt;
+        let wide: Vec<u16> = dir.as_os_str().encode_wide().chain(Some(0)).collect();
+        extern "system" { fn SetDllDirectoryW(path: *const u16) -> i32; }
+        unsafe { SetDllDirectoryW(wide.as_ptr()); }
     }
-    #[cfg(windows)] { Ok(dir.join("easytier-core.exe")) }
-    #[cfg(not(windows))]
-    { let p = dir.join("easytier-core");
-      #[cfg(unix)] { use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755));
-        let _ = std::fs::set_permissions(dir.join("easytier-cli"),
-            std::fs::Permissions::from_mode(0o755)); }
-      Ok(p) }
+    Ok(dir)
+}
+
+/// Process-wide EasyTier runtime + instance manager (v0.6.0: the
+/// core runs in-process on this tokio runtime; GUI threads only
+/// start/stop/query it).
+struct EtRuntime {
+    rt: tokio::runtime::Runtime,
+    mgr: easytier::instance::factory::NativeInstanceManager,
+}
+fn et_runtime() -> &'static EtRuntime {
+    static ET: std::sync::OnceLock<EtRuntime> = std::sync::OnceLock::new();
+    ET.get_or_init(|| {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2).enable_all().build()
+            .expect("tokio runtime for EasyTier");
+        let mgr = easytier::instance::factory::native_instance_manager_with_runtime(
+            rt.handle().clone());
+        EtRuntime { rt, mgr }
+    })
+}
+
+/// Forward EasyTier tracing events into the log page, replacing the
+/// old core stdout/stderr pipe capture. Same [et] prefix and
+/// error/adapter-failure detection as before. Installed once, after
+/// Shared exists; silently skipped if a subscriber is already set.
+fn install_et_log_forwarding(sh: &Sh) {
+    use std::io::Write as _;
+    struct LineWriter { sh: Sh, buf: Vec<u8> }
+    impl std::io::Write for LineWriter {
+        fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+            self.buf.extend_from_slice(data);
+            while let Some(pos) = self.buf.iter().position(|b| *b == b'\n') {
+                let line: Vec<u8> = self.buf.drain(..=pos).collect();
+                let line = String::from_utf8_lossy(&line).trim().to_string();
+                if !line.is_empty() { et_log_line(&self.sh, &line); }
+            }
+            Ok(data.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+    }
+    let sh2 = sh.clone();
+    let _ = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::INFO)
+        .with_ansi(false)
+        .with_target(false)
+        .with_writer(move || LineWriter { sh: sh2.clone(), buf: Vec::new() })
+        .try_init();
+    let _ = std::io::stdout().flush();
+}
+
+/// One EasyTier log line: log page + error surface + adapter retry.
+fn et_log_line(sh: &Sh, line: &str) {
+    let low = line.to_ascii_lowercase();
+    let adapter_fail = low.contains("failed to create adapter")
+        || low.contains("create adapter") && low.contains("fail");
+    {
+        let mut s = sh.lock().unwrap();
+        if !low.contains(" info ")
+            && (low.contains("error") || low.contains("failed")
+                || low.contains("permission denied")) {
+            s.et_error = line.to_string();
+        }
+        s.log(format!("[et] {line}"));
+    }
+    if adapter_fail { schedule_adapter_retry(sh); }
 }
 
 fn is_admin() -> bool {
@@ -802,7 +819,7 @@ fn is_admin() -> bool {
 /// Unified config directory (v0.5.0, user spec: config must not live in
 /// the run directory): Windows %APPDATA%\EasyMuse, Linux
 /// $XDG_CONFIG_HOME/easymuse or ~/.config/easymuse. Holds EasyMuse.json,
-/// bin/ (released easytier-core + wintun) and updates/ (downloaded builds).
+/// bin/ (released wintun.dll) and updates/ (downloaded builds).
 /// Workdir default stays the exe directory -- that is where Muse works,
 /// separate from where EasyMuse keeps its own config.
 fn config_dir() -> PathBuf {
@@ -879,6 +896,34 @@ fn download_progress_label(version: &str, downloaded: u64, total: u64) -> String
         None if downloaded > 0 => format!("正在下载 v{version}… {:.1} MB",
             downloaded as f64 / 1_048_576.0),
         None => format!("正在下载 v{version}…"),
+    }
+}
+
+/// Bottom-left version indicator (user spec 2027-01-01): green dot =
+/// latest, yellow dot = new version (downloading/ready), red = check
+/// failed, grey = not checked yet. Clicking the version text checks
+/// for updates; while checking the text reads 正在检查…
+fn update_indicator(state: &UpdateState) -> (egui::Color32, String, String) {
+    let cur = env!("CARGO_PKG_VERSION");
+    let green = egui::Color32::from_rgb(0x2e, 0xa8, 0x4e);
+    let yellow = egui::Color32::from_rgb(0xf0, 0xb4, 0x00);
+    match state {
+        UpdateState::Idle => (egui::Color32::from_rgb(0xb8, 0xbc, 0xc8),
+            format!("v{cur}"), "点击检查更新".into()),
+        UpdateState::Checking => (yellow,
+            "正在检查…".into(), "正在检查更新…".into()),
+        UpdateState::UpToDate => (green,
+            format!("v{cur}"), "已是最新版，点击重新检查".into()),
+        UpdateState::Downloading(v, got, total) => (yellow,
+            match download_percent(*got, *total) {
+                Some(pct) => format!("下载 {pct}%"),
+                None => "下载中…".into(),
+            },
+            download_progress_label(v, *got, *total)),
+        UpdateState::Ready(info, _) => (yellow,
+            format!("v{cur}"), format!("有新版 v{}，点击查看", info.version)),
+        UpdateState::Error(e) => (egui::Color32::from_rgb(0xc0, 0x30, 0x30),
+            format!("v{cur}"), format!("检查失败: {e}，点击重试")),
     }
 }
 
@@ -1262,7 +1307,7 @@ fn announced_hostname(custom: &str) -> String {
     format!("{base} [{}]", os_label())
 }
 
-/// TOML config for easytier-core (full; TCP hole punching on by default).
+/// TOML config for the in-process EasyTier instance (TCP hole punching on).
 fn easytier_toml(et: &EasyTierCfg) -> String {
     let peers: Vec<&str> = et.peers.split(',').map(|x| x.trim()).filter(|x| !x.is_empty()).collect();
     let peers: Vec<&str> = if peers.is_empty() { vec![DEFAULT_PEER] } else { peers };
@@ -1278,9 +1323,8 @@ fn easytier_toml(et: &EasyTierCfg) -> String {
         toml += &format!("ipv4 = {}\n", q(et.ipv4.trim()));
     }
     toml += "listeners = [\"tcp://0.0.0.0:11010\", \"udp://0.0.0.0:11010\"]\n";
-    // Local-only RPC portal so the 设备 page can query peers via the
-    // embedded easytier-cli (hostname/IP/latency/connection type).
-    toml += "rpc_portal = \"127.0.0.1:15888\"\n";
+    // No rpc_portal: the 设备 page queries the in-process instance
+    // directly (collect_network_infos_sync), no easytier-cli.
     toml += &format!("[network_identity]\nnetwork_name = {}\nnetwork_secret = {}\n",
                      q(et.network_name.trim()), q(et.secret.trim()));
     for peer in peers {
@@ -1380,157 +1424,124 @@ fn start_easytier(sh: &Sh) -> Result<(), String> {
 }
 
 fn start_easytier_inner(sh: &Sh, is_retry: bool) -> Result<(), String> {
-    let (exe, et) = {
+    let (bin_dir, et) = {
         let mut s = sh.lock().unwrap();
-        if s.et_child.is_some() || s.et_starting {
+        if s.et_instance.is_some() || s.et_starting {
             return Err("already running".into());
         }
         let et = s.cfg.easytier.clone();
         if et.network_name.trim().is_empty() || et.secret.trim().is_empty() {
             return Err("network name / secret required".into());
         }
-        let exe = ensure_easytier(&s)?;
+        let bin_dir = ensure_wintun(&s)?;
         s.et_starting = true;
         if !is_retry { s.et_retries = 0; }
-        (exe, et)
+        (bin_dir, et)
     };
-    // Clear residual adapter/orphan core before spawn (outside the
-    // lock: waiting must not freeze GUI/log threads).
-    let bin_dir = exe.parent().map(|p| p.to_path_buf()).unwrap_or_default();
+    // Clear residual adapter/orphan core from pre-v0.6.0 installs
+    // before starting (outside the lock: waiting must not freeze
+    // GUI/log threads).
     cleanup_stale_adapter(sh, &bin_dir, tun_dev_name(&et.network_name).as_deref());
-    let mut s = sh.lock().unwrap();
-    s.et_starting = false;
-    if s.et_child.is_some() { return Err("already running".into()); }
-    // Full easytier-core takes -c/--config-file <TOML> (mini took --config;
-    // passing that to core fails: unexpected argument '--config'). The file
-    // holds the network secret; it lives in .EasyMuse-bin/, same trust as
-    // EasyMuse.json.
-    let toml = easytier_toml(&et);
-    let cfg_path = exe.parent().unwrap_or(&s.exe_dir).join("EasyMuse-et.toml");
-    std::fs::write(&cfg_path, toml).map_err(|e| format!("write {}: {e}", cfg_path.display()))?;
-    let mut cmd = Command::new(&exe);
-    cmd.arg("--config-file").arg(&cfg_path);
-    cmd.current_dir(exe.parent().unwrap_or(&s.exe_dir))
-        .stdout(Stdio::piped()).stderr(Stdio::piped());
-    match no_window(&mut cmd).spawn() {
-        Ok(mut child) => {
-            s.et_started_at = Some(Instant::now());
-            s.et_error.clear();
-            s.log(format!("EasyTier started (pid {})", child.id()));
-            if !is_admin() {
-                s.log("WARN: not admin, TUN virtual NIC creation will likely fail".into());
-            }
-            // Capture core stdout/stderr into log page (was Stdio::null,
-            // so failures were invisible).
-            let sh2 = sh.clone();
-            for pipe in [child.stdout.take().map(|p| Box::new(p) as Box<dyn Read + Send>),
-                         child.stderr.take().map(|p| Box::new(p) as Box<dyn Read + Send>)]
-                .into_iter().flatten() {
-                let sh3 = sh2.clone();
-                std::thread::spawn(move || {
-                    use std::io::BufRead;
-                    for line in std::io::BufReader::new(pipe).lines().map_while(Result::ok) {
-                        let low = line.to_ascii_lowercase();
-                        let mut s = sh3.lock().unwrap();
-                        let adapter_fail = low.contains("failed to create adapter")
-                            || low.contains("create adapter") && low.contains("fail");
-                        if !low.contains(" info ")
-                            && (low.contains("error") || low.contains("failed")
-                                || low.contains("permission denied")) {
-                            s.et_error = line.clone();
-                        }
-                        s.log(format!("[et] {line}"));
-                        drop(s);
-                        if adapter_fail { schedule_adapter_retry(&sh3); }
-                    }
-                });
-            }
-            s.et_child = Some(child);
-            drop(s);
-            // TUN / virtual-IP watchdog: if no virtual IP in 20s, say why.
-            let sh4 = sh.clone();
-            std::thread::spawn(move || {
-                for _ in 0..20 {
-                    std::thread::sleep(Duration::from_secs(1));
-                    let s = sh4.lock().unwrap();
-                    if s.et_child.is_none() { return; }
-                    if s.bind_ips.iter().any(|i| !i.is_loopback()) {
-                        drop(s);
-                        let mut s = sh4.lock().unwrap();
-                        s.et_error.clear();
-                        s.et_retries = 0;
-                        s.log("TUN virtual IP ready".into());
-                        return;
-                    }
-                }
-                let mut s = sh4.lock().unwrap();
-                if s.et_child.is_some() {
-                    let msg = if is_admin() {
-                        "20s no virtual IP: TUN not created or peer unreachable, see [et] log"
-                    } else {
-                        "20s no virtual IP: not admin, TUN cannot be created. Run as administrator"
-                    };
-                    s.et_error = msg.into();
-                    s.log(format!("WARN: {msg}"));
-                }
-            });
-            // Exit watcher: surface early exit instead of fake "running".
-            let sh5 = sh.clone();
-            std::thread::spawn(move || loop {
-                std::thread::sleep(Duration::from_millis(800));
-                let mut s = sh5.lock().unwrap();
-                let exited = match s.et_child.as_mut() {
-                    Some(c) => c.try_wait().ok().flatten(),
-                    None => return,
-                };
-                if let Some(status) = exited {
-                    s.et_child = None;
-                    s.et_started_at = None;
-                    let msg = format!("EasyTier exited: {status}");
-                    if s.et_error.is_empty() { s.et_error = msg.clone(); }
-                    s.log(msg);
-                    return;
-                }
-            });
-            Ok(())
-        }
-        Err(e) => { s.et_error = e.to_string(); Err(e.to_string()) }
+    {
+        let mut s = sh.lock().unwrap();
+        s.et_starting = false;
+        if s.et_instance.is_some() { return Err("already running".into()); }
     }
+    // In-process instance (v0.6.0): same TOML as the old core child,
+    // parsed in memory -- no config file with the secret on disk.
+    // catch_unwind: a core panic must surface as an error, not take
+    // the GUI down with it (panic=unwind in Cargo.toml).
+    let toml = easytier_toml(&et);
+    let started = std::panic::catch_unwind(|| -> Result<uuid::Uuid, String> {
+        let cfg = easytier::common::config::TomlConfigLoader::new_from_str(&toml)
+            .map_err(|e| format!("easytier config: {e}"))?;
+        et_runtime().mgr.run_network_instance(
+            cfg, easytier_core::instance::manager::ConfigFileControl::STATIC_CONFIG)
+            .map_err(|e| format!("easytier start: {e}"))
+    });
+    let id = match started {
+        Ok(Ok(id)) => id,
+        Ok(Err(e)) => {
+            let mut s = sh.lock().unwrap();
+            s.et_error = e.clone();
+            return Err(e);
+        }
+        Err(_) => {
+            let e = "easytier start panicked".to_string();
+            let mut s = sh.lock().unwrap();
+            s.et_error = e.clone();
+            return Err(e);
+        }
+    };
+    {
+        let mut s = sh.lock().unwrap();
+        s.et_instance = Some(id);
+        s.et_started_at = Some(Instant::now());
+        s.et_error.clear();
+        s.log("EasyTier started (in-process)".into());
+        if !is_admin() {
+            s.log("WARN: not admin, TUN virtual NIC creation will likely fail".into());
+        }
+    }
+    // TUN / virtual-IP watchdog: if no virtual IP in 20s, say why.
+    let sh4 = sh.clone();
+    std::thread::spawn(move || {
+        for _ in 0..20 {
+            std::thread::sleep(Duration::from_secs(1));
+            let s = sh4.lock().unwrap();
+            if s.et_instance.is_none() { return; }
+            if s.bind_ips.iter().any(|i| !i.is_loopback()) {
+                drop(s);
+                let mut s = sh4.lock().unwrap();
+                s.et_error.clear();
+                s.et_retries = 0;
+                s.log("TUN virtual IP ready".into());
+                return;
+            }
+        }
+        let mut s = sh4.lock().unwrap();
+        if s.et_instance.is_some() {
+            let msg = if is_admin() {
+                "20s no virtual IP: TUN not created or peer unreachable, see [et] log"
+            } else {
+                "20s no virtual IP: not admin, TUN cannot be created. Run as administrator"
+            };
+            s.et_error = msg.into();
+            s.log(format!("WARN: {msg}"));
+        }
+    });
+    Ok(())
 }
 fn stop_easytier(sh: &Sh) { stop_easytier_inner(sh, true); }
 
-/// Kill core AND wait for it to exit: kill() alone returns while the
-/// process (and its wintun adapter EM_xxx) is still tearing down, so
-/// an immediate restart hit "Failed to create adapter" on the
-/// residual adapter. Waiting outside the lock keeps GUI/log alive.
+/// Delete the in-process instance and wait for teardown, so an
+/// immediate restart does not hit "Failed to create adapter" on
+/// the residual EM_xxx adapter. Waiting outside the Shared lock
+/// keeps GUI/log alive; block_on runs on the caller's thread
+/// (never a tokio worker -- all callers are GUI/tray/retry threads).
 fn stop_easytier_inner(sh: &Sh, reset_retries: bool) {
-    let child = {
+    let id = {
         let mut s = sh.lock().unwrap();
         s.et_started_at = None;
         if reset_retries { s.et_retries = 0; }
-        s.et_child.take()
+        s.et_instance.take()
     };
-    if let Some(mut c) = child {
-        let _ = c.kill();
-        for _ in 0..50 { // up to ~5s for adapter release
-            match c.try_wait() {
-                Ok(Some(_)) => break,
-                Ok(None) => std::thread::sleep(Duration::from_millis(100)),
-                Err(_) => break,
-            }
-        }
-        let _ = c.wait();
+    if let Some(id) = id {
+        let et = et_runtime();
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            et.rt.block_on(et.mgr.delete_network_instances([id]))
+        }));
         sh.lock().unwrap().log("EasyTier stopped (adapter released)".into());
     }
 }
 
-/// Core reported "Failed to create adapter" (residual EM_xxx not yet
-/// released): restart it with backoff, up to 3 times. Each attempt
-/// goes through cleanup_stale_adapter's wait first.
+/// Instance reported "Failed to create adapter" (residual EM_xxx
+/// not yet released): restart it with backoff, up to 3 times.
+/// Each attempt goes through cleanup_stale_adapter's wait first.
 fn schedule_adapter_retry(sh: &Sh) {
     let attempt = {
         let mut s = sh.lock().unwrap();
-        if s.et_child.is_none() || s.et_retries >= 3 { return; }
+        if s.et_instance.is_none() || s.et_retries >= 3 { return; }
         s.et_retries += 1;
         s.et_retries
     };
@@ -1540,7 +1551,7 @@ fn schedule_adapter_retry(sh: &Sh) {
         sh2.lock().unwrap().log(format!(
             "adapter create failed, retry {attempt}/3 in {}s", wait.as_secs()));
         std::thread::sleep(wait);
-        if sh2.lock().unwrap().et_child.is_none() { return; }
+        if sh2.lock().unwrap().et_instance.is_none() { return; }
         stop_easytier_inner(&sh2, false);
         std::thread::sleep(Duration::from_millis(800));
         if let Err(e) = start_easytier_inner(&sh2, true) {
@@ -1556,64 +1567,91 @@ struct PeerInfo {
     hostname: String, ipv4: String, cost: String,
     lat_ms: String, tunnel_proto: String, nat_type: String,
 }
-/// Query peers via embedded easytier-cli against the local RPC portal.
-/// Returns Err when EasyTier is not running / cli missing.
+/// Query peers from the in-process instance (v0.6.0; was
+/// easytier-cli against a local RPC portal). Local node first,
+/// then peer routes -- same shape the cli JSON produced:
+/// cost Local / p2p / relay(n), lat_ms, tunnel proto, NAT type.
 fn query_peers(sh: &Sh) -> Result<Vec<PeerInfo>, String> {
-    let cli = {
-        let s = sh.lock().unwrap();
-        #[cfg(windows)] let name = "easytier-cli.exe";
-        #[cfg(not(windows))] let name = "easytier-cli";
-        let in_bin = s.cfg_dir.join("bin").join(name);
-        if in_bin.exists() { in_bin } else { s.exe_dir.join(name) }
-    };
-    if !cli.exists() {
-        // release embedded core+cli first (also covers upgrade installs)
-        let s = sh.lock().unwrap();
-        ensure_easytier(&s)?;
-        #[cfg(windows)] let name = "easytier-cli.exe";
-        #[cfg(not(windows))] let name = "easytier-cli";
-        return query_peers_with(&s.cfg_dir.join("bin").join(name));
+    if sh.lock().unwrap().et_instance.is_none() {
+        return Err("EasyTier 未运行".into());
     }
-    query_peers_with(&cli)
-}
-fn query_peers_with(cli: &Path) -> Result<Vec<PeerInfo>, String> {
-    // Spawn + 5s timeout + kill: a wedged cli (e.g. missing-dll dialog
-    // on old builds) must never pile up or block the device page.
-    let mut child = no_window(&mut Command::new(cli))
-        .args(["-o", "json", "peer", "list"])
-        .stdout(Stdio::piped()).stderr(Stdio::piped())
-        .spawn().map_err(|e| format!("easytier-cli: {e}"))?;
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(st)) => break st,
-            Ok(None) if Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(50));
-            }
-            Ok(None) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err("easytier-cli 查询超时（5s），已终止".into());
-            }
-            Err(e) => return Err(format!("easytier-cli: {e}")),
+    // collect_network_infos_sync block_on's the ET runtime: call it
+    // from a plain thread (device page spawns one), never a worker.
+    let infos = std::panic::catch_unwind(|| et_runtime().mgr.collect_network_infos_sync())
+        .map_err(|_| "peer query panicked".to_string())?
+        .map_err(|e| format!("peer query: {e}"))?;
+    let Some(info) = infos.values().next() else {
+        return Err("EasyTier 实例未就绪".into());
+    };
+    if let Some(msg) = &info.error_msg {
+        if !msg.is_empty() && info.peer_route_pairs.is_empty()
+            && info.my_node_info.is_none() {
+            return Err(msg.clone());
         }
-    };
-    let mut stdout = Vec::new();
-    let mut stderr = Vec::new();
-    if let Some(mut o) = child.stdout.take() { let _ = o.read_to_end(&mut stdout); }
-    if let Some(mut e) = child.stderr.take() { let _ = e.read_to_end(&mut stderr); }
-    if !status.success() {
-        let msg = String::from_utf8_lossy(&stderr).trim().to_string();
-        return Err(if msg.is_empty() { format!("easytier-cli 退出: {status}") } else { msg });
     }
-    let v: serde_json::Value = serde_json::from_slice(&stdout)
-        .map_err(|e| format!("peer list parse: {e}"))?;
-    let get = |o: &serde_json::Value, k: &str| o[k].as_str().unwrap_or("").to_string();
-    Ok(v.as_array().cloned().unwrap_or_default().iter().map(|o| PeerInfo {
-        hostname: get(o, "hostname"), ipv4: get(o, "ipv4"), cost: get(o, "cost"),
-        lat_ms: get(o, "lat_ms"), tunnel_proto: get(o, "tunnel_proto"),
-        nat_type: get(o, "nat_type"),
-    }).collect())
+    let mut out = Vec::new();
+    if let Some(my) = &info.my_node_info {
+        out.push(PeerInfo {
+            hostname: my.hostname.clone(),
+            ipv4: my.virtual_ipv4.as_ref()
+                .and_then(|v| v.address.as_ref())
+                .map(|a| Ipv4Addr::from(a.addr).to_string())
+                .unwrap_or_default(),
+            cost: "Local".into(),
+            lat_ms: "-".into(),
+            tunnel_proto: "-".into(),
+            nat_type: my.stun_info.as_ref()
+                .map(|st| nat_type_name(st.udp_nat_type))
+                .unwrap_or_else(|| "Unknown".into()),
+        });
+    }
+    for pair in &info.peer_route_pairs {
+        let Some(route) = &pair.route else { continue };
+        let lat_ms = if route.cost == 1 {
+            pair.peer.as_ref()
+                .and_then(|p| p.conns.iter()
+                    .filter_map(|c| c.stats.as_ref().map(|st| st.latency_us))
+                    .min())
+                .map(|us| format!("{:.2}", us as f64 / 1000.0))
+                .unwrap_or_else(|| "0.00".into())
+        } else {
+            format!("{:.2}", route.path_latency_latency_first
+                .unwrap_or(route.path_latency) as f64)
+        };
+        let mut protos: Vec<String> = Vec::new();
+        if let Some(p) = &pair.peer {
+            for c in &p.conns {
+                if let Some(t) = &c.tunnel {
+                    if !t.tunnel_type.is_empty() && !protos.contains(&t.tunnel_type) {
+                        protos.push(t.tunnel_type.clone());
+                    }
+                }
+            }
+        }
+        out.push(PeerInfo {
+            hostname: route.hostname.clone(),
+            ipv4: route.ipv4_addr.as_ref()
+                .and_then(|v| v.address.as_ref())
+                .map(|a| Ipv4Addr::from(a.addr).to_string())
+                .unwrap_or_default(),
+            cost: if route.cost == 1 { "p2p".into() }
+                  else { format!("relay({})", route.cost) },
+            lat_ms,
+            tunnel_proto: protos.join(","),
+            nat_type: route.stun_info.as_ref()
+                .map(|st| nat_type_name(st.udp_nat_type))
+                .unwrap_or_else(|| "Unknown".into()),
+        });
+    }
+    Ok(out)
+}
+fn nat_type_name(v: i32) -> String {
+    match v {
+        1 => "OpenInternet", 2 => "NoPAT", 3 => "FullCone",
+        4 => "Restricted", 5 => "PortRestricted", 6 => "Symmetric",
+        7 => "SymUdpFirewall", 8 => "SymmetricEasyInc",
+        9 => "SymmetricEasyDec", _ => "Unknown",
+    }.into()
 }
 /// (display name, system type) for a peer. New EasyMuse builds announce
 /// "name [Windows|Linux|macOS]" (see announced_hostname); peers without
@@ -1740,7 +1778,7 @@ impl App {
             Ok(v) => v,
             Err(e) => { self.status = format!("导入失败: {e}"); return; }
         };
-        if self.sh.lock().unwrap().et_child.is_some() { stop_easytier(&self.sh); }
+        if self.sh.lock().unwrap().et_instance.is_some() { stop_easytier(&self.sh); }
         let net = imported.network_name.clone();
         let from_muse = imported.role == "muse" && !imported.token.is_empty();
         {
@@ -1884,14 +1922,15 @@ impl eframe::App for App {
             w.rounding = egui::Rounding::same(6.0);
         }
         VISUALS_DONE.call_once(|| ctx.set_visuals(visuals));
+        let upd_state = self.upd.lock().unwrap().clone();
         egui::SidePanel::left("nav").exact_width(76.0)
             .frame(egui::Frame::none().fill(light).inner_margin(egui::Margin::same(8.0)))
             .show(ctx, |ui| {
                 ui.add_space(10.0);
                 let show_log = self.sh.lock().unwrap().cfg.show_log;
-                if !show_log && self.tab == 3 { self.tab = 2; }
-                for (i, name) in [(0usize, "主页"), (1, "设备"), (2, "设置"), (3, "日志")] {
-                    if i == 3 && !show_log { continue; }
+                if !show_log && self.tab == 4 { self.tab = 2; }
+                for (i, name) in [(0usize, "主页"), (1, "设备"), (2, "设置"), (3, "权限"), (4, "日志")] {
+                    if i == 4 && !show_log { continue; }
                     let sel = self.tab == i;
                     let btn = egui::Button::new(
                         { let t = egui::RichText::new(name).size(15.0)
@@ -1902,8 +1941,39 @@ impl eframe::App for App {
                     if ui.add(btn).clicked() { self.tab = i; }
                     ui.add_space(6.0);
                 }
+                // Version + update check live here (bottom-left), not
+                // as a home-page row: that row pushed the home page
+                // into a scrollbar (user screenshot 2027-01-01).
+                // Green dot = latest, yellow = new version; click
+                // the version text to check (text -> 正在检查…),
+                // new version turns the dot yellow and pops the
+                // 发现新版 dialog (Ready state below).
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
-                    ui.label(egui::RichText::new(concat!("v", env!("CARGO_PKG_VERSION"))).size(11.0).weak());
+                    let (dot, label, hover) = update_indicator(&upd_state);
+                    let mut job = egui::text::LayoutJob::default();
+                    job.append("● ", 0.0, egui::TextFormat {
+                        font_id: egui::FontId::proportional(9.0),
+                        color: dot, ..Default::default() });
+                    job.append(&label, 0.0, egui::TextFormat {
+                        font_id: egui::FontId::proportional(11.0),
+                        color: egui::Color32::from_rgb(0x66, 0x6b, 0x80),
+                        ..Default::default() });
+                    let resp = ui.add(egui::Button::new(job)
+                        .fill(egui::Color32::TRANSPARENT).frame(false)
+                        .min_size(egui::vec2(58.0, 22.0)))
+                        .on_hover_text(hover);
+                    if resp.clicked() {
+                        match &upd_state {
+                            // Already downloaded: reopen the dialog.
+                            UpdateState::Ready(..) => self.upd_dismissed = false,
+                            UpdateState::Checking | UpdateState::Downloading(..) => {}
+                            _ => {
+                                self.upd_dismissed = false;
+                                let (sh2, upd2) = (self.sh.clone(), self.upd.clone());
+                                std::thread::spawn(move || check_update(&sh2, &upd2));
+                            }
+                        }
+                    }
                 });
             });
         egui::CentralPanel::default()
@@ -1911,7 +1981,6 @@ impl eframe::App for App {
                 .inner_margin(egui::Margin::same(20.0)))
             .show(ctx, |ui| {
             // update ready: confirm -> replace exe + auto restart
-            let upd_state = self.upd.lock().unwrap().clone();
             if let UpdateState::Ready(info, path) = &upd_state {
                 if !self.upd_dismissed {
                     let mut act = 0; // 1 restart now, 2 later
@@ -1941,7 +2010,9 @@ impl eframe::App for App {
                 }
             }
             match self.tab {
-                0 => { egui::ScrollArea::vertical().show(ui, |ui| {
+                0 => { egui::ScrollArea::vertical()
+                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                    .show(ui, |ui| {
                     let (running, vip, net, started, home_port, home_et_error) = {
                         let s = self.sh.lock().unwrap();
                         let vip = s.bind_ips.iter()
@@ -1951,7 +2022,7 @@ impl eframe::App for App {
                             && !s.cfg.easytier.secret.trim().is_empty() {
                             self.pair_code = pairing_code(&s);
                         }
-                        (s.et_child.is_some(), vip,
+                        (s.et_instance.is_some(), vip,
                          s.cfg.easytier.network_name.clone(), s.et_started_at,
                          s.cfg.port, s.et_error.clone())
                     };
@@ -2067,56 +2138,6 @@ impl eframe::App for App {
                             }
                         });
                     });
-                    // Version + manual update check on the home page
-                    // (user asked: 主页加检查更新按钮; settings page has
-                    // the same button, both drive check_update).
-                    ui.add_space(14.0);
-                    ui.horizontal(|ui| {
-                        let busy = matches!(upd_state,
-                            UpdateState::Checking | UpdateState::Downloading(..));
-                        let desc = match &upd_state {
-                            UpdateState::Checking => "正在检查更新…".to_string(),
-                            UpdateState::Downloading(v, got, total) =>
-                                download_progress_label(v, *got, *total),
-                            UpdateState::Ready(info, _) =>
-                                format!("新版 v{} 已就绪", info.version),
-                            UpdateState::UpToDate => "已是最新版".to_string(),
-                            UpdateState::Error(e) => format!("检查失败: {e}"),
-                            UpdateState::Idle => String::new(),
-                        };
-                        ui.label(egui::RichText::new(format!(
-                            "当前 v{}{}", env!("CARGO_PKG_VERSION"),
-                            if desc.is_empty() { String::new() }
-                            else { format!(" · {desc}") }))
-                            .size(13.0).weak());
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if let UpdateState::Ready(_, path) = &upd_state {
-                                if self.upd_dismissed
-                                    && ui.button("立即重启更新").clicked() {
-                                    if let Err(e) = apply_update(&self.sh, path) {
-                                        self.status = format!("更新失败: {e}");
-                                    }
-                                }
-                            }
-                            let b = egui::Button::new(
-                                egui::RichText::new("检查更新").size(14.0))
-                                .fill(egui::Color32::from_rgb(0xe6, 0xe8, 0xf2))
-                                .rounding(10.0).min_size(egui::vec2(110.0, 36.0));
-                            if ui.add_enabled(!busy, b).clicked() {
-                                self.upd_dismissed = false;
-                                let (sh2, upd2) = (self.sh.clone(), self.upd.clone());
-                                std::thread::spawn(move || check_update(&sh2, &upd2));
-                            }
-                        });
-                    });
-                    if let UpdateState::Downloading(v, got, total) = &upd_state {
-                        if let Some(pct) = download_percent(*got, *total) {
-                            ui.add_space(6.0);
-                            ui.add(egui::ProgressBar::new(pct as f32 / 100.0)
-                                .desired_width(320.0));
-                            let _ = v;
-                        }
-                    }
                     if !is_admin() {
                         ui.add_space(8.0);
                         egui::Frame::none().fill(egui::Color32::from_rgb(0xff, 0xf0, 0xe0))
@@ -2138,11 +2159,9 @@ impl eframe::App for App {
                     }); }
                 1 => {
                     // Refresh peers every 3s on a background thread, only
-                    // while EasyTier runs (querying while stopped spawned
-                    // easytier-cli for nothing and, without packet.dll,
-                    // stacked modal system-error dialogs). Single-flight:
+                    // while EasyTier runs. Single-flight:
                     // never spawn a second query while one is in flight.
-                    let running = self.sh.lock().unwrap().et_child.is_some();
+                    let running = self.sh.lock().unwrap().et_instance.is_some();
                     static PEERS_BUSY: std::sync::atomic::AtomicBool =
                         std::sync::atomic::AtomicBool::new(false);
                     let stale = self.peers_at.map(|t| t.elapsed() > Duration::from_secs(3))
@@ -2258,14 +2277,16 @@ impl eframe::App for App {
                             self.save_cfg();
                         }
                     });
-                    setting_row(ui, "工作目录", &wd.display().to_string(), |ui| {
+                    setting_row(ui, "工作目录", &display_path(&wd.display().to_string()), |ui| {
+                        if ui.button("打开").clicked() { open_dir(&wd.display().to_string()); }
                         ui.label(egui::RichText::new("程序所在目录").size(13.0).weak());
                     });
                     setting_row(ui, "监听地址", &ips, |ui| {
                         ui.label(egui::RichText::new(format!("端口 {port}")).size(13.0).weak());
                     });
                     let cfg_dir_str = self.sh.lock().unwrap().cfg_dir.display().to_string();
-                    setting_row(ui, "配置目录", &cfg_dir_str, |ui| {
+                    setting_row(ui, "配置目录", &display_path(&cfg_dir_str), |ui| {
+                        if ui.button("打开").clicked() { open_dir(&cfg_dir_str); }
                         ui.label(egui::RichText::new("统一目录").size(13.0).weak());
                     });
                     let upd_desc = match &upd_state {
@@ -2274,18 +2295,88 @@ impl eframe::App for App {
                         UpdateState::Ready(info, _) => format!("v{} 已下载，确认后自动重启", info.version),
                         UpdateState::UpToDate => "已是最新版".to_string(),
                         UpdateState::Error(e) => format!("检查失败: {e}"),
-                        UpdateState::Idle => "启动时自动检查，有新版自动下载".to_string(),
+                        UpdateState::Idle => "启动时自动检查；点左下版本号手动检查".to_string(),
                     };
                     setting_row(ui, "版本与更新",
                         &format!("当前 v{} · {upd_desc}", env!("CARGO_PKG_VERSION")), |ui| {
-                        let busy = matches!(upd_state,
-                            UpdateState::Checking | UpdateState::Downloading(..));
-                        if ui.add_enabled(!busy, egui::Button::new("检查更新")).clicked() {
-                            let (sh2, upd2) = (self.sh.clone(), self.upd.clone());
-                            std::thread::spawn(move || check_update(&sh2, &upd2));
-                        }
+                        // Manual check lives on the bottom-left
+                        // version text (green/yellow dot), not here.
+                        let (dot, _, _) = update_indicator(&upd_state);
+                        ui.colored_label(dot, "●");
                     });
 
+                    // ---- 本地代理 ----
+                    section_title(ui, "本地代理");
+                    let proxies: Vec<ProxyCfg> = self.sh.lock().unwrap().cfg.proxies.clone();
+                    let mut delp: Option<usize> = None;
+                    for (i, p) in proxies.iter().enumerate() {
+                        setting_row(ui, &p.name,
+                            &format!("虚拟 IP :{} 转发到 {}", p.listen_port, p.target), |ui| {
+                            if ui.button("删除").clicked() { delp = Some(i); }
+                        });
+                    }
+                    if let Some(i) = delp {
+                        self.sh.lock().unwrap().cfg.proxies.remove(i);
+                        self.save_cfg();
+                    }
+                    setting_row(ui, "添加代理", "把本地服务（如 Fusion MCP）暴露到虚拟网", |ui| {
+                        if ui.button("添加代理").clicked() {
+                            if let Ok(port) = self.proxy_port.trim().parse::<u16>() {
+                                self.sh.lock().unwrap().cfg.proxies.push(ProxyCfg {
+                                    name: self.proxy_name.clone(), listen_port: port,
+                                    target: self.proxy_target.trim().to_string() });
+                                self.save_cfg();
+                                self.status = "代理已添加".into();
+                            } else { self.status = "端口不对".into(); }
+                        }
+                    });
+                    setting_row(ui, "代理名称", "", |ui| {
+                        ui.add(egui::TextEdit::singleline(&mut self.proxy_name)
+                            .desired_width(240.0));
+                    });
+                    setting_row(ui, "监听端口", "", |ui| {
+                        ui.add(egui::TextEdit::singleline(&mut self.proxy_port)
+                            .desired_width(240.0));
+                    });
+                    setting_row(ui, "目标地址", "本机地址:端口", |ui| {
+                        ui.add(egui::TextEdit::singleline(&mut self.proxy_target)
+                            .desired_width(240.0));
+                    });
+
+                    // ---- EasyTier 高级 ----
+                    section_title(ui, "EasyTier 高级");
+                    let et = self.sh.lock().unwrap().cfg.easytier.clone();
+                    let mut et2 = et.clone();
+                    for (title, desc, field) in [
+                        ("网络名", "相同网络名才能组同一网", &mut et2.network_name),
+                        ("网络密钥", "创建网络自动生成", &mut et2.secret),
+                        ("节点", "逗号分隔，空 = 公共节点", &mut et2.peers),
+                        ("主机名", "空 = 本机名", &mut et2.hostname),
+                        ("虚拟 IP", "空 = 自动分配", &mut et2.ipv4),
+                    ] {
+                        setting_row(ui, title, desc, |ui| {
+                            ui.add(egui::TextEdit::singleline(field)
+                                .desired_width(240.0));
+                        });
+                    }
+                    if et2.network_name != et.network_name || et2.secret != et.secret
+                        || et2.peers != et.peers || et2.hostname != et.hostname
+                        || et2.ipv4 != et.ipv4 {
+                        self.sh.lock().unwrap().cfg.easytier = et2;
+                        self.save_cfg();
+                        self.pair_code.clear();
+                    }
+                    if !self.status.is_empty() {
+                        ui.add_space(10.0);
+                        ui.label(&self.status);
+                    }
+                    });
+                }
+                3 => {
+                    egui::ScrollArea::vertical().show(ui, |ui| {
+                    ui.label(egui::RichText::new("权限").size(20.0).strong());
+                    ui.label(egui::RichText::new("Token 与目录外授权").size(13.0).weak());
+                    ui.add_space(10.0);
                     // ---- Token ----
                     section_title(ui, "Token");
                     let tokens: Vec<(String, String, String)> = {
@@ -2355,8 +2446,11 @@ impl eframe::App for App {
                     }
                     let mut delr: Option<usize> = None;
                     for (i, (op, prefix)) in rules.iter().enumerate() {
-                        setting_row(ui, prefix, rule_op_label(op), |ui| {
+                        setting_row(ui, &display_path(prefix), rule_op_label(op), |ui| {
                             if ui.button("删除").clicked() { delr = Some(i); }
+                            if ui.button("打开").on_hover_text("在文件管理器中打开此目录").clicked() {
+                                open_dir(prefix);
+                            }
                         });
                     }
                     if let Some(i) = delr {
@@ -2364,67 +2458,6 @@ impl eframe::App for App {
                         self.save_cfg();
                     }
 
-                    // ---- 本地代理 ----
-                    section_title(ui, "本地代理");
-                    let proxies: Vec<ProxyCfg> = self.sh.lock().unwrap().cfg.proxies.clone();
-                    let mut delp: Option<usize> = None;
-                    for (i, p) in proxies.iter().enumerate() {
-                        setting_row(ui, &p.name,
-                            &format!("虚拟 IP :{} 转发到 {}", p.listen_port, p.target), |ui| {
-                            if ui.button("删除").clicked() { delp = Some(i); }
-                        });
-                    }
-                    if let Some(i) = delp {
-                        self.sh.lock().unwrap().cfg.proxies.remove(i);
-                        self.save_cfg();
-                    }
-                    setting_row(ui, "添加代理", "把本地服务（如 Fusion MCP）暴露到虚拟网", |ui| {
-                        if ui.button("添加代理").clicked() {
-                            if let Ok(port) = self.proxy_port.trim().parse::<u16>() {
-                                self.sh.lock().unwrap().cfg.proxies.push(ProxyCfg {
-                                    name: self.proxy_name.clone(), listen_port: port,
-                                    target: self.proxy_target.trim().to_string() });
-                                self.save_cfg();
-                                self.status = "代理已添加".into();
-                            } else { self.status = "端口不对".into(); }
-                        }
-                    });
-                    setting_row(ui, "代理名称", "", |ui| {
-                        ui.add(egui::TextEdit::singleline(&mut self.proxy_name)
-                            .desired_width(240.0));
-                    });
-                    setting_row(ui, "监听端口", "", |ui| {
-                        ui.add(egui::TextEdit::singleline(&mut self.proxy_port)
-                            .desired_width(240.0));
-                    });
-                    setting_row(ui, "目标地址", "本机地址:端口", |ui| {
-                        ui.add(egui::TextEdit::singleline(&mut self.proxy_target)
-                            .desired_width(240.0));
-                    });
-
-                    // ---- EasyTier 高级 ----
-                    section_title(ui, "EasyTier 高级");
-                    let et = self.sh.lock().unwrap().cfg.easytier.clone();
-                    let mut et2 = et.clone();
-                    for (title, desc, field) in [
-                        ("网络名", "相同网络名才能组同一网", &mut et2.network_name),
-                        ("网络密钥", "创建网络自动生成", &mut et2.secret),
-                        ("节点", "逗号分隔，空 = 公共节点", &mut et2.peers),
-                        ("主机名", "空 = 本机名", &mut et2.hostname),
-                        ("虚拟 IP", "空 = 自动分配", &mut et2.ipv4),
-                    ] {
-                        setting_row(ui, title, desc, |ui| {
-                            ui.add(egui::TextEdit::singleline(field)
-                                .desired_width(240.0));
-                        });
-                    }
-                    if et2.network_name != et.network_name || et2.secret != et.secret
-                        || et2.peers != et.peers || et2.hostname != et.hostname
-                        || et2.ipv4 != et.ipv4 {
-                        self.sh.lock().unwrap().cfg.easytier = et2;
-                        self.save_cfg();
-                        self.pair_code.clear();
-                    }
                     if !self.status.is_empty() {
                         ui.add_space(10.0);
                         ui.label(&self.status);
@@ -2683,9 +2716,8 @@ fn acquire_single_instance(cfg_dir: &Path, wait: bool) -> Option<SingleInstance>
 
 fn main() {
     // Windows: suppress modal system-error dialogs (missing DLL etc.)
-    // for us and every child we spawn (easytier-core/cli inherit the
-    // error mode). A missing packet.dll used to pop a blocking dialog
-    // and freeze the GUI as "not responding".
+    // for us and every child we spawn; a blocking dialog would freeze
+    // the GUI as "not responding".
     #[cfg(windows)]
     unsafe {
         extern "system" { fn SetErrorMode(mode: u32) -> u32; }
@@ -2743,7 +2775,7 @@ fn main() {
     }
     let shared = Arc::new(Mutex::new(Shared {
         cfg, cfg_path, cfg_dir, exe_dir, pending: vec![], next_id: 0, log: vec![],
-        bind_ips: bind_ips(), et_child: None, et_starting: false, et_retries: 0,
+        bind_ips: bind_ips(), et_instance: None, et_starting: false, et_retries: 0,
         et_started_at: None, et_error: String::new(), headless,
     }));
     if shared.lock().unwrap().cfg.tokens.is_empty() && !headless {
@@ -2753,6 +2785,7 @@ fn main() {
         s.save_to_disk();
         s.log(format!("first token generated: {tok}"));
     }
+    install_et_log_forwarding(&shared);
     start_server(&shared);
     start_proxies(&shared);
     if !headless {
@@ -2858,6 +2891,14 @@ fn setup_cjk_font(ctx: &egui::Context) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn display_path_strips_verbatim_prefix() {
+        assert_eq!(display_path(r"\\?\C:\Users\Administrator\.openpnp2\scripts"),
+                   r"C:\Users\Administrator\.openpnp2\scripts");
+        assert_eq!(display_path(r"\\?\UNC\server\share\dir"), r"\\server\share\dir");
+        assert_eq!(display_path(r"C:\plain"), r"C:\plain");
+        assert_eq!(display_path("/home/user/dir"), "/home/user/dir");
+    }
     use super::*;
 
     #[test]
@@ -2901,6 +2942,28 @@ mod tests {
         assert_eq!(download_percent(42, 0), None);
         assert!(download_progress_label("0.5.7", 5_242_880, 12_582_912)
             .contains("41%"));
+    }
+
+    #[test]
+    fn update_indicator_dot_and_label() {
+        let green = egui::Color32::from_rgb(0x2e, 0xa8, 0x4e);
+        let yellow = egui::Color32::from_rgb(0xf0, 0xb4, 0x00);
+        let (dot, label, _) = update_indicator(&UpdateState::UpToDate);
+        assert_eq!(dot, green);
+        assert_eq!(label, format!("v{}", env!("CARGO_PKG_VERSION")));
+        let (dot, label, _) = update_indicator(&UpdateState::Checking);
+        assert_eq!(dot, yellow);
+        assert_eq!(label, "正在检查…");
+        let ready = UpdateState::Ready(UpdateInfo {
+            version: "9.9.9".into(), url: String::new(),
+            sha256: String::new(), size: 0 }, PathBuf::new());
+        let (dot, _, hover) = update_indicator(&ready);
+        assert_eq!(dot, yellow);
+        assert!(hover.contains("9.9.9"));
+        let (dot, label, _) = update_indicator(
+            &UpdateState::Downloading("9.9.9".into(), 50, 100));
+        assert_eq!(dot, yellow);
+        assert_eq!(label, "下载 50%");
     }
 
     #[test]

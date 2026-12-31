@@ -4,6 +4,34 @@
   正文存 docs/releases/vX.Y.Z.md，流程见 docs/releasing.md。v0.5.5 已补齐
   （含未单独发 Release 的 v0.5.4 改进）。
 
+## v0.6.0 (2027-01-01) EasyTier 内置单进程 + 权限页
+
+- EasyTier v2.7.2 改为 git 依赖静态链接（default-features=false
+  精选 features：tun/tcp-hole-punch/management-rpc/web-client/
+  socks5/websocket/quic/kcp/upnp/zstd/lzo/wireguard/magic-dns/
+  icmp-proxy/endpoint-discovery/extended-services/logging/
+  tracing-log），进程内 InstanceManager + tokio runtime 常驻。
+  不再释放/拉起 easytier-core 子进程，不再用 easytier-cli +
+  rpc_portal 查设备（collect_network_infos_sync 直读，
+  Local/p2p/relay(n) 映射与旧 cli JSON 一致），不再写含密钥的
+  EasyMuse-et.toml。日志改 tracing subscriber 转发到日志页，
+  [et] 前缀/错误识别/网卡失败重试逻辑保留。
+- 精选 features 排除 faketcp/pnet：exe 不静态导入 packet.dll
+  （llvm-objdump 核对），packet.dll 桩删除，没装 Npcap 不弹框。
+- 仅 wintun.dll 仍内嵌释放到配置 bin/，SetDllDirectoryW 指向
+  该目录；启动清理旧版释放的 core/cli/packet.dll/旧 ET toml，
+  kill_orphan_core + 残留网卡等待保留。panic 改 unwind，
+  ET 启停/查询 catch_unwind，core panic 不带崩 GUI。
+- Windows 交叉编译攻通：windivert-sys build.rs 传 MSVC 参数 +
+  反斜杠路径，tools/clang-msvc-shim.py 翻译（单段 /flag 才丢，
+  -o 输出路径保持原样）；构建需 protoc。build-windows.sh 同步。
+  rust-i18n 升 4.2.4（+codegen feature）解 feature unification。
+- UI：Token 权限与目录外授权拆到独立「权限」页；设置页
+  工作/配置目录一键打开，路径去 \\?\ 前缀，授权目录可打开。
+- cargo test 14 过；Win exe 15,806,464 字节、Linux
+  19,955,048 字节编译成功；Linux --serve health 实测 ok。
+  未真机验证：Windows 管理员建网卡/设备页/托盘/更新重启。
+
 ## v0.5.10 (2027-01-01) 内置 HTTPS 下载避 360 拦截 + 主页检查更新按钮
 
 - 根源：自动更新 spawn 系统 curl.exe 下载，360 安全卫士弹

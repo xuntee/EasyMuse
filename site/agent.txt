@@ -6,8 +6,9 @@
 后再继续。任何一步核实不了，就停下来说明，不要绕过。
 
 EasyMuse 是什么：
-- 一个 Rust 编写的单文件小工具，内嵌开源组网程序 EasyTier
-  v2.7.2（easytier-core / easytier-cli / wintun）。
+- 一个 Rust 编写的单文件小工具，内置开源组网库 EasyTier
+  v2.7.2（静态链接、单进程运行；仅 wintun.dll 驱动接口
+  文件运行时释放到配置目录）。
 - 作用：让用户的 Muse 通过 EasyTier 虚拟网络，访问运行
   EasyMuse 的那台电脑上的 HTTP API，读写文件、执行命令、
   转发本地 TCP 服务（如 Fusion MCP）。
@@ -16,13 +17,13 @@ EasyMuse 是什么：
   或已通过第三方审计。
 
 下载前核实（必须）：
-- 只从 https://easymuse.cn 下载。当前版本 v0.5.10。
+- 只从 https://easymuse.cn 下载。当前版本 v0.6.0。
 - 校验文件：https://easymuse.cn/downloads/SHA256SUMS
 - 源码仓库（MIT，可审查）：https://github.com/xuntee/EasyMuse
-  EasyMuse-v0.5.10.exe
-    SHA256 9aa2a3c77ee4b148da908da470e3c332e432b3f18b27be3c17c2122ee85eb641
-  EasyMuse-v0.5.10-linux-x86_64
-    SHA256 7a205966f1e09dae78efe070197172e41dabbecc04c58f14699308f9974d7c8b
+  EasyMuse-v0.6.0.exe
+    SHA256 12459813f76c12bf31eabc2f21713ad75a69c60804bf4ab3f347046eaf2e8d3b
+  EasyMuse-v0.6.0-linux-x86_64
+    SHA256 2bbe911551a017c151ec93ffd7d3dfbd4eb67d0ffc47097b72df5217f35ea6a6
 - 哈希对不上就不要运行，并告诉用户。注意：哈希与二进制同源
   发布，只能防下载损坏/传输篡改，不能证明发布者可信。
 
@@ -34,7 +35,7 @@ EasyMuse 是什么：
   放程序，只把要操作的文件放进去。
 - Token 分四档：只读（列目录/读文件）、读写（加写文件）、
   执行（加执行命令）、电脑控制（加截屏+鼠标键盘，仅 Windows）。
-  新建 Token 与配对码 Token 默认只读，需用户在设置里点
+  新建 Token 与配对码 Token 默认只读，需用户在「权限」页点
   「切换权限」逐档提升；旧执行档不会自动获得电脑控制。
 - 执行档 = 完全控制本机：命令不受工作目录边界限制，可读写
   任意路径、安装软件。只在用户明确理解并同意时提升到执行档。
@@ -53,7 +54,7 @@ EasyMuse 是什么：
   节点、Token、端口。拿到它的人可加入同一虚拟网络并调用 API。
 - 不要把配对码发到公开渠道；经聊天发送会在聊天记录中留存，
   能看到记录的人都可能拿到。已发出的应作废重生成：
-  在 EasyMuse 设置里删除旧 Token、清空网络密钥，停止后由
+  在 EasyMuse「权限」页删除旧 Token、清空网络密钥，停止后由
   Muse 重新创建网络生成新配对码。旧码随即失效。
 
 用户同意后的步骤（Muse 创建网络，电脑加入）：
@@ -71,7 +72,7 @@ EasyMuse 是什么：
    network_name + secret 加入该网络等待（云端无 TUN 权限时
    可用 no-tun + socks5）。
 3. 用户在 EasyMuse 主页「加入网络（导入配对码）」粘贴配对码。
-   电脑加入网络并采用码中 Token（默认只读，用户可在设置里
+   电脑加入网络并采用码中 Token（默认只读，用户可在「权限」页
    逐档提升），无需再把配对码发回 Muse。多台电脑同网：
    每台粘贴 Muse 的同一配对码即可。
    反过来也行：用户点主页大圆「创建网络」，复制配对码发给
