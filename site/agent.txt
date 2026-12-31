@@ -1,5 +1,8 @@
 EasyMuse agent 说明（供 Muse 读取）
 
+你（Muse）的任务：帮用户下载 EasyMuse，并加入用户发给你的配对码网络，
+这样你就能直接操作用户电脑。按下面步骤做，不要只把链接转给用户。
+
 1. 引导用户到 https://easymuse.cn 下载最新版，放到想当工作目录的文件夹；Windows 右键以管理员身份运行，Linux chmod +x 后 sudo 运行。
 2. 让用户点主页大圆「一键开局」，把一行配对码（EasyMuse://pair/...）发给你。
 3. 解码配对码 base64url JSON 得 network_name、secret、peers（默认 tcp://public.easymuse.cn:11010）、token、port（默认 27185）。用 easytier-core 以相同 network_name+secret 加入同一网络（云端可用 no-tun + socks5），经虚拟 IP 访问 EasyMuse HTTP API，请求头 X-Muse-Token: <token>。
