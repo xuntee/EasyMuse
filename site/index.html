@@ -1,6 +1,6 @@
 <!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>EasyMuse — 让 Muse 直接操作你的电脑</title>
+<title>EasyMuse.cn — 让 Muse 直接操作你的电脑</title>
 <style>
 *{box-sizing:border-box}body{margin:0;font-family:system-ui,"Microsoft YaHei",sans-serif;color:#14172e;background:linear-gradient(180deg,#eef1ff 0,#f8f9fd 420px,#fff 100%)}
 .wrap{max-width:960px;margin:0 auto;padding:72px 24px 56px;text-align:center}
@@ -26,11 +26,11 @@ footer{color:#8a8fa8;font-size:13px;margin-top:44px;line-height:1.8}
 @media(max-width:720px){h1{font-size:40px}.steps{grid-template-columns:1fr}}
 </style></head><body><div class="wrap">
 <div class="logo">E</div>
-<h1>EasyMuse</h1>
+<h1>EasyMuse.cn</h1>
 <p class="sub">让 Muse 直接读写你的文件、执行命令、访问本地服务。<br>一个小工具，一键组网。</p>
-<a class="btn" href="downloads/EasyMuse-v0.5.0.exe">下载 Windows 版</a>
-<a class="btn linux" href="downloads/EasyMuse-v0.5.0-linux-x86_64">下载 Linux 版</a>
-<p class="ver">v0.5.0 · 单文件免安装 · 自动更新</p>
+<a class="btn" href="downloads/EasyMuse-v0.5.1.exe">下载 Windows 版</a>
+<a class="btn linux" href="downloads/EasyMuse-v0.5.1-linux-x86_64">下载 Linux 版</a>
+<p class="ver">v0.5.1 · 单文件免安装 · 自动更新</p>
 <div class="steps">
 <div class="step"><div class="num">1</div><b>运行</b><span>放到想当工作目录的文件夹，Windows 右键以管理员身份运行。</span></div>
 <div class="step"><div class="num">2</div><b>一键开局</b><span>点主页大圆，复制配对码发给 Muse。</span></div>
@@ -41,14 +41,14 @@ footer{color:#8a8fa8;font-size:13px;margin-top:44px;line-height:1.8}
 <div class="sec"><h2>安全与核查</h2>
 <p>EasyMuse 是个人项目，Rust 单文件，内嵌开源组网程序 EasyTier v2.7.2。目前<b>没有代码签名</b>，Windows 可能提示未知发布者——先核实，再决定是否运行。给 Muse 的公开说明在 <a href="agent.txt">agent.txt</a>（UTF-8 明文，可先审查）。</p>
 <p>下载后校验 SHA256（<a href="downloads/SHA256SUMS">SHA256SUMS</a>）：<br>
-Windows <code>804e02b7f909eb75a31d9fd7db046621a53e996c0826b16e006e0f7c5d7659e7</code><br>
-Linux <code>2e692c12d056596a7d60e979e2622156edba3892ce9561b8c2c8ae0bec90c6d3</code></p>
+Windows <code>3418a946740186fc2e61aeec30a85dec2e19c6ad18cdb09100b8484280718bfc</code><br>
+Linux <code>bce78e483781545b42b44f0caf292f3a7e59cec742ada57496b224c5999299c2</code></p>
 <ul>
 <li>需管理员 / sudo 运行：为创建虚拟网卡 EM_xxx。</li>
-<li>默认工作目录 = 程序所在目录，目录内持 Token 可读写文件、执行命令；目录外弹窗授权，可拒绝。</li>
+<li>默认工作目录 = 程序所在目录。Token 分只读/读写/执行三档，新建默认只读；执行档等于完全控制本机，单独提升才有。目录外弹窗授权，可拒绝。</li>
 <li>API 只监听虚拟网卡与 127.0.0.1（端口 27185），须带 Token；公共节点只做发现，不转发流量。</li>
 <li>自动更新只从本站下载、校验 SHA256，弹窗确认后才替换重启。配置在 %APPDATA%\EasyMuse。</li>
 <li><b>配对码含网络密钥与 Token，等于凭据</b>，不要发公开渠道；发过就作废重生成（设置里删旧 Token、清空网络密钥，重新一键开局）。</li>
 </ul></div>
-<footer>EasyMuse v0.5.0 · 内置 EasyTier 组网 · Token 鉴权 · 配置在 %APPDATA%\EasyMuse</footer>
+<footer>EasyMuse.cn v0.5.1 · 内置 EasyTier 组网 · Token 鉴权 · 配置在 %APPDATA%\EasyMuse</footer>
 </div></body></html>

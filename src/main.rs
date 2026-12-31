@@ -15,7 +15,14 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Serialize, Deserialize)]
-struct TokenEntry { name: String, token: String }
+struct TokenEntry { name: String, token: String,
+    // read | write | exec ; legacy tokens (no field) keep full access,
+    // every newly created token defaults to read-only.
+    #[serde(default = "default_scope")] scope: String }
+fn default_scope() -> String { "exec".into() }
+fn scope_rank(scope: &str) -> u8 { match scope { "read" => 1, "write" => 2, _ => 3 } }
+fn scope_label(scope: &str) -> &'static str {
+    match scope { "read" => "只读", "write" => "读写", _ => "执行(完全控制)" } }
 #[derive(Clone, Serialize, Deserialize)]
 struct Rule { prefix: String, op: String } // op: read|write|exec|any
 #[derive(Clone, Serialize, Deserialize)]
@@ -194,14 +201,31 @@ fn normalize(p: &Path) -> PathBuf {
     }
     out
 }
+/// Canonicalize as much as exists (resolves symlinks/junctions), then
+/// append the non-existing tail lexically. Boundary checks must run on
+/// this form, never on the raw request path.
+fn canonical(p: &Path) -> PathBuf {
+    let mut cur = normalize(p);
+    let mut tail: Vec<std::ffi::OsString> = vec![];
+    loop {
+        if let Ok(c) = std::fs::canonicalize(&cur) {
+            let mut out = c;
+            for t in tail.iter().rev() { out.push(t); }
+            return out;
+        }
+        match cur.file_name() {
+            Some(n) => { tail.push(n.to_os_string()); cur.pop(); }
+            None => return normalize(p),
+        }
+    }
+}
 fn resolve(shared: &Shared, raw: &str) -> PathBuf {
     let p = PathBuf::from(raw);
     let joined = if p.is_absolute() { p } else { shared.workdir().join(p) };
-    normalize(&joined)
+    canonical(&joined)
 }
 fn inside_workdir(shared: &Shared, path: &Path) -> bool {
-    let wd = normalize(&shared.workdir());
-    path.starts_with(&wd)
+    path.starts_with(canonical(&shared.workdir()))
 }
 
 /// Returns true if allowed. Outside workdir: rule match, else GUI approval.
@@ -209,9 +233,20 @@ fn authorize(sh: &Sh, op: &str, path: &Path, detail: &str) -> bool {
     let (tx, rx) = channel::<bool>();
     {
         let mut s = sh.lock().unwrap();
+        // Sensitive paths are never writable via API, even inside workdir
+        // or with a remembered rule: own config dir and the exe itself.
+        if op == "write" {
+            let cfgd = canonical(&s.cfg_dir);
+            let exe = std::env::current_exe().map(|e| canonical(&e)).unwrap_or_default();
+            if path.starts_with(&cfgd) || *path == exe {
+                s.log(format!("DENY (sensitive path) {op} {}", path.display()));
+                return false;
+            }
+        }
         if inside_workdir(&s, path) { return true; }
         let pstr = path.to_string_lossy().to_string();
-        if s.cfg.rules.iter().any(|r| (r.op == op || r.op == "any") && pstr.starts_with(&r.prefix)) {
+        if s.cfg.rules.iter().any(|r| (r.op == op || r.op == "any")
+            && path.starts_with(canonical(Path::new(&r.prefix)))) {
             return true;
         }
         if s.headless {
@@ -226,7 +261,7 @@ fn authorize(sh: &Sh, op: &str, path: &Path, detail: &str) -> bool {
     rx.recv_timeout(Duration::from_secs(120)).unwrap_or(false)
 }
 
-fn check_token(sh: &Sh, req: &tiny_http::Request) -> bool {
+fn check_token(sh: &Sh, req: &tiny_http::Request) -> Option<String> {
     let mut given = String::new();
     for h in req.headers() {
         let f = h.field.as_str().to_ascii_lowercase();
@@ -235,12 +270,12 @@ fn check_token(sh: &Sh, req: &tiny_http::Request) -> bool {
             given = h.value.as_str().trim_start_matches("Bearer ").to_string();
         }
     }
-    if given.is_empty() { return false; }
+    if given.is_empty() { return None; }
     let s = sh.lock().unwrap();
-    s.cfg.tokens.iter().any(|t| {
+    s.cfg.tokens.iter().find(|t| {
         t.token.len() == given.len()
             && t.token.bytes().zip(given.bytes()).fold(0u8, |a, (x, y)| a | (x ^ y)) == 0
-    })
+    }).map(|t| t.scope.clone())
 }
 
 fn respond_json(req: tiny_http::Request, code: u32, body: serde_json::Value) {
@@ -279,16 +314,44 @@ fn handle(sh: &Sh, mut req: tiny_http::Request) {
     let url = req.url().to_string();
     let path_only = url.split('?').next().unwrap_or("").to_string();
     let method = req.method().as_str().to_string();
+    // DNS-rebinding guard: Host must be an IP literal or localhost.
+    let host_ok = req.headers().iter()
+        .find(|h| h.field.as_str().to_ascii_lowercase() == "host")
+        .map(|h| {
+            let v = h.value.as_str();
+            let hname = v.rsplit_once(':').map(|(a, _)| a).unwrap_or(v)
+                .trim_matches(|c| c == '[' || c == ']');
+            hname == "localhost" || hname.parse::<IpAddr>().is_ok()
+        }).unwrap_or(false);
+    if !host_ok {
+        return respond_json(req, 403, serde_json::json!({"error": "bad host"}));
+    }
+    let scope = check_token(sh, &req);
     if path_only == "/health" {
+        // Unauthenticated health reveals nothing but liveness.
+        if scope.is_none() {
+            return respond_json(req, 200, serde_json::json!({"ok": true}));
+        }
         let s = sh.lock().unwrap();
         return respond_json(req, 200, serde_json::json!({
-            "ok": true, "app": "EasyMuse", "version": env!("CARGO_PKG_VERSION"),
-            "workdir": s.workdir().to_string_lossy(),
+            "ok": true, "app": "EasyMuse.cn", "version": env!("CARGO_PKG_VERSION"),
+            "scope": scope, "workdir": s.workdir().to_string_lossy(),
             "bind": s.bind_ips.iter().map(|i| i.to_string()).collect::<Vec<_>>(),
         }));
     }
-    if !check_token(sh, &req) {
+    let Some(scope) = scope else {
         return respond_json(req, 401, serde_json::json!({"error": "bad token"}));
+    };
+    let need: u8 = match (method.as_str(), path_only.as_str()) {
+        ("GET", "/list") | ("GET", "/read") => 1,
+        ("PUT", "/write") | ("POST", "/write") => 2,
+        ("POST", "/exec") => 3,
+        _ => 1,
+    };
+    if scope_rank(&scope) < need {
+        return respond_json(req, 403, serde_json::json!({
+            "error": "token scope insufficient", "scope": scope,
+            "hint": "在 EasyMuse 设置里给该 Token 提升权限"}));
     }
     match (method.as_str(), path_only.as_str()) {
         ("GET", "/list") => {
@@ -1084,7 +1147,7 @@ impl App {
             }
             if s.cfg.tokens.is_empty() {
                 let tok = gen_token();
-                s.cfg.tokens.push(TokenEntry { name: "pairing".into(), token: tok });
+                s.cfg.tokens.push(TokenEntry { name: "pairing".into(), token: tok, scope: "read".into() });
             }
             s.save_to_disk();
             self.pair_code = pairing_code(&s);
@@ -1497,30 +1560,47 @@ impl eframe::App for App {
 
                     // ---- Token ----
                     section_title(ui, "Token");
-                    let tokens: Vec<(String, String)> = {
+                    let tokens: Vec<(String, String, String)> = {
                         let s = self.sh.lock().unwrap();
                         s.cfg.tokens.iter().map(|t| (t.name.clone(),
-                            format!("{}…{}", &t.token[..4.min(t.token.len())],
-                                    &t.token[t.token.len().saturating_sub(4)..]))).collect()
+                            format!("{}…{} · 权限 {}", &t.token[..4.min(t.token.len())],
+                                    &t.token[t.token.len().saturating_sub(4)..],
+                                    scope_label(&t.scope)), t.scope.clone())).collect()
                     };
                     let mut del: Option<usize> = None;
-                    for (i, (name, masked)) in tokens.iter().enumerate() {
+                    let mut cycle: Option<usize> = None;
+                    for (i, (name, masked, _scope)) in tokens.iter().enumerate() {
                         setting_row(ui, name, masked, |ui| {
                             if ui.button("删除").clicked() { del = Some(i); }
+                            if ui.button("切换权限").on_hover_text(
+                                "只读 → 读写 → 执行(等于完全控制本机)").clicked() {
+                                cycle = Some(i);
+                            }
                         });
+                    }
+                    if let Some(i) = cycle {
+                        let mut s = self.sh.lock().unwrap();
+                        if let Some(t) = s.cfg.tokens.get_mut(i) {
+                            t.scope = match t.scope.as_str() {
+                                "read" => "write".into(),
+                                "write" => "exec".into(),
+                                _ => "read".into(),
+                            };
+                        }
+                        drop(s); self.save_cfg();
                     }
                     if let Some(i) = del {
                         self.sh.lock().unwrap().cfg.tokens.remove(i);
                         self.save_cfg();
                     }
-                    setting_row(ui, "添加 Token", "给 Muse 访问本机用的鉴权令牌", |ui| {
+                    setting_row(ui, "添加 Token", "新 Token 默认只读，建好后点切换权限提升", |ui| {
                         if ui.button("添加").clicked() {
                             let name = if self.new_token_name.trim().is_empty() {
                                 "default".to_string()
                             } else { self.new_token_name.trim().to_string() };
                             let tok = gen_token();
                             self.last_token = tok.clone();
-                            self.sh.lock().unwrap().cfg.tokens.push(TokenEntry { name, token: tok });
+                            self.sh.lock().unwrap().cfg.tokens.push(TokenEntry { name, token: tok, scope: "read".into() });
                             self.save_cfg();
                             self.new_token_name.clear();
                         }
@@ -1776,7 +1856,7 @@ fn main() {
         match w[0].as_str() {
             "--port" => if let Ok(p) = w[1].parse() { cfg.port = p; },
             "--workdir" => cfg.workdir = w[1].clone(),
-            "--token" => cfg.tokens.push(TokenEntry { name: "cli".into(), token: w[1].clone() }),
+            "--token" => cfg.tokens.push(TokenEntry { name: "cli".into(), token: w[1].clone(), scope: "exec".into() }),
             _ => {}
         }
     }
@@ -1787,7 +1867,7 @@ fn main() {
     if shared.lock().unwrap().cfg.tokens.is_empty() && !headless {
         let tok = gen_token();
         let mut s = shared.lock().unwrap();
-        s.cfg.tokens.push(TokenEntry { name: "default".into(), token: tok.clone() });
+        s.cfg.tokens.push(TokenEntry { name: "default".into(), token: tok.clone(), scope: "read".into() });
         s.save_to_disk();
         s.log(format!("first token generated: {tok}"));
     }
@@ -1831,13 +1911,13 @@ fn main() {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([640.0, 600.0])
             .with_min_inner_size([560.0, 520.0])
-            .with_title("EasyMuse")
+            .with_title("EasyMuse.cn")
             .with_icon(egui::IconData {
                 rgba: ICON32.to_vec(), width: 32, height: 32,
             }),
         ..Default::default()
     };
-    let _ = eframe::run_native("EasyMuse", options, Box::new(move |cc| {
+    let _ = eframe::run_native("EasyMuse.cn", options, Box::new(move |cc| {
         setup_cjk_font(&cc.egui_ctx);
         #[cfg(windows)]
         { app._tray = make_tray(cc.egui_ctx.clone(), sh_for_tray); }

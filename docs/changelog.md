@@ -1,5 +1,23 @@
 # changelog
 
+## v0.5.1 (2027-01-01) P0/P1 安全收紧（莫小妹定稿方案）
+- 路径 canonicalize 后判界：符号链接/junction 指向工作目录外
+  不再绕过授权（实测 403）；记住的规则同样按 canonical 前缀判。
+- /health 未鉴权只回 {"ok":true}，不再泄露工作目录/绑定 IP；
+  鉴权后回版本/scope/工作目录。
+- Token 分 scope 只读/读写/执行，新建与配对码 Token 默认只读，
+  设置页「切换权限」逐档提升，执行档明示等于完全控制；
+  旧配置无 scope 字段的 Token 保持原权限（exec）不打断现有配对。
+- Host 头校验（IP/localhost）防 DNS rebinding；写文件黑名单：
+  自身配置目录与 exe 本体不可经 API 覆盖。
+- agent.txt 补齐：连通性现实（云端 UDP/代理打洞常不通、无中继
+  兜底）、卸载与撤销、exec 等于完全控制、默认工作目录风险、
+  哈希同源说明、配对码聊天留存提醒、Token 三档默认只读。
+- 品牌写法 EasyMuse.cn（官网标题/页脚、窗口标题、health app）。
+- 开源/发布者身份/代码签名待用户拍板，未做。
+- 实测：cargo test 5 过；headless 实测 health 鉴权、符号链接
+  逃逸 403、坏 Host 403、配置黑名单 403、只读 Token 写/exec 403。
+
 ## site 安全审查应对 (2027-01-01)
 - 莫小妹反馈 agent.txt 中文乱码、发布者/签名/哈希/权限无法核实，
   拒绝下载加入。根源：响应头 Content-Type: text/plain 无 charset。
