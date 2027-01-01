@@ -17,14 +17,22 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 struct Url {
+    tls: bool,
     host: String,
     port: u16,
     path: String, // path + optional ?query, always starts with /
 }
 
 fn parse_url(url: &str) -> Result<Url, String> {
-    let rest = url.strip_prefix("https://")
-        .ok_or_else(|| format!("only https:// urls supported: {url}"))?;
+    // https everywhere, except Microsoft's delivery CDN which signs
+    // plain-http URLs (Muse package download, v0.6.2).
+    let (tls, rest) = if let Some(r) = url.strip_prefix("https://") {
+        (true, r)
+    } else if let Some(r) = url.strip_prefix("http://") {
+        (false, r)
+    } else {
+        return Err(format!("only http(s):// urls supported: {url}"));
+    };
     let (authority, path) = match rest.find('/') {
         Some(i) => (&rest[..i], &rest[i..]),
         None => (rest, "/"),
@@ -48,30 +56,35 @@ fn parse_url(url: &str) -> Result<Url, String> {
         }
     };
     if host.is_empty() { return Err("empty host".into()); }
-    Ok(Url { host, port, path: path.to_string() })
+    let port = if authority.rsplit_once(':').map(|(_, p)| p.parse::<u16>().is_ok()).unwrap_or(false)
+        || authority.starts_with('[') && authority.contains("]:") {
+        port
+    } else if tls { 443 } else { 80 };
+    Ok(Url { tls, host, port, path: path.to_string() })
 }
 
 /// Resolve a possibly-relative redirect Location against the current URL.
 fn resolve_redirect(cur: &Url, loc: &str) -> Result<String, String> {
-    if loc.starts_with("https://") {
+    if loc.starts_with("https://") || loc.starts_with("http://") {
         return Ok(loc.to_string());
     }
+    let scheme = if cur.tls { "https" } else { "http" };
     if let Some(rest) = loc.strip_prefix("//") {
-        return Ok(format!("https://{rest}"));
+        return Ok(format!("{scheme}://{rest}"));
     }
     let authority = if cur.host.contains(':') {
         format!("[{}]:{}", cur.host, cur.port)
-    } else if cur.port == 443 {
+    } else if cur.port == if cur.tls { 443 } else { 80 } {
         cur.host.clone()
     } else {
         format!("{}:{}", cur.host, cur.port)
     };
     if loc.starts_with('/') {
-        return Ok(format!("https://{authority}{loc}"));
+        return Ok(format!("{scheme}://{authority}{loc}"));
     }
     // Relative to the current path's directory.
     let dir = cur.path.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
-    Ok(format!("https://{authority}{dir}/{loc}"))
+    Ok(format!("{scheme}://{authority}{dir}/{loc}"))
 }
 
 fn tls_config() -> Arc<rustls::ClientConfig> {
@@ -155,8 +168,12 @@ fn connect_tcp(host: &str, port: u16, deadline: Instant) -> Result<TcpStream, St
 
 /// Open a TLS stream to url.host, tunnelling through the env proxy
 /// when one is configured.
+trait ReadWrite: Read + Write {}
+impl ReadWrite for TcpStream {}
+impl ReadWrite for rustls::StreamOwned<rustls::ClientConnection, TcpStream> {}
+
 fn connect_tls(url: &Url, deadline: Instant)
-    -> Result<rustls::StreamOwned<rustls::ClientConnection, TcpStream>, String>
+    -> Result<Box<dyn ReadWrite>, String>
 {
     let sock = match env_proxy(&url.host) {
         Some((ph, pp, auth)) => {
@@ -193,11 +210,14 @@ fn connect_tls(url: &Url, deadline: Instant)
     };
     sock.set_read_timeout(Some(Duration::from_secs(30))).ok();
     sock.set_write_timeout(Some(Duration::from_secs(30))).ok();
+    if !url.tls {
+        return Ok(Box::new(sock));
+    }
     let server_name = rustls::pki_types::ServerName::try_from(url.host.clone())
         .map_err(|_| format!("bad server name {}", url.host))?;
     let conn = rustls::ClientConnection::new(tls_config(), server_name)
         .map_err(|e| format!("tls: {e}"))?;
-    Ok(rustls::StreamOwned::new(conn, sock))
+    Ok(Box::new(rustls::StreamOwned::new(conn, sock)))
 }
 
 enum BodyKind { Chunked, Length(u64), UntilClose }
@@ -381,7 +401,8 @@ mod tests {
                    ("easymuse.cn", 443, "/version.json"));
         let u = parse_url("https://example.com:8443/a/b?x=1").unwrap();
         assert_eq!((u.port, u.path.as_str()), (8443, "/a/b?x=1"));
-        assert!(parse_url("http://example.com/").is_err());
+        assert_eq!(parse_url("http://example.com/").unwrap().port, 80);
+        assert!(parse_url("ftp://example.com/").is_err());
         let cur = parse_url("https://easymuse.cn/downloads/a.exe").unwrap();
         assert_eq!(resolve_redirect(&cur, "/downloads/b.exe").unwrap(),
                    "https://easymuse.cn/downloads/b.exe");

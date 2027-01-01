@@ -1,5 +1,26 @@
 # changelog
 
+## v0.6.2 (2027-01-02) 一键下载/安装 Muse Windows 客户端
+
+- 官网新增 Muse 下载：首页「一键下载 Muse Windows 客户端」
+  按钮（302 直达微软 CDN）与下载页 muse.html（主包+依赖包、
+  复制直链、解析其他商店应用）。后端 site-api/ 轻量解析服务
+  （Python 标准库）：微软商店 DisplayCatalog + FE3 SOAP 解析
+  官方签名直链，只解析元数据、绝不转发文件；/api/parse、
+  /api/download（302 + no-store + no-referrer、签名参数不二次
+  编码）、/health；LRU 缓存+并发合并、输入/重定向白名单、
+  IP 限流。线上 systemd easymuse-download + nginx /api/ 反代。
+  实测 Muse 7.19.0.0 主包 227,714,195 字节、依赖
+  WindowsAppRuntime 2.7.2（x64/arm64/x86）。
+- 客户端主页新增「一键下载并安装 Muse」：解析最新版、按 CPU
+  下载依赖包+主包（进度百分比）、SHA256 校验、Add-AppxPackage
+  先依赖后主包直接安装并打开 Muse；已装则直接打开。
+  内置下载器新增 http 支持（微软 CDN 签名直链为 http）。
+- 验证：site-api 单测 7 过；cargo test 15 过；线上
+  curl -i /api/download?file=main 返回 302 + 规范头；
+  Win exe 15,829,504 字节、Linux 19,966,440 字节。
+  未真机验证：客户端一键安装全流程（需 Windows 真机点一次）。
+
 ## 未发布 (2027-01-01) Muse 侧 client.py 组网修复
 
 - 云端重启后用 `tools/client.py join` 组网失败：系统 DNS 把

@@ -13,3 +13,5 @@ assets/*.xz
 assets/easytier-core-linux
 assets/easytier-cli.exe
 assets/easytier-cli-linux
+__pycache__/
+site-api/.env

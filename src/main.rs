@@ -1722,6 +1722,188 @@ fn toggle_switch(ui: &mut egui::Ui, on: &mut bool) -> bool {
     resp.clicked()
 }
 
+// ---------- Muse Windows client one-click install (v0.6.2) ----------
+// Downloads the official Muse from Meta package (main msixbundle +
+// WindowsAppRuntime dependency for this CPU) via easymuse.cn's 302
+// resolver (bytes come straight from Microsoft's CDN), verifies
+// SHA256, then installs with Add-AppxPackage and launches Muse.
+
+#[derive(Clone)]
+enum MuseInstallState {
+    Idle,
+    Working(String),
+    Done(String),
+    Error(String),
+}
+type MuseInstall = Arc<Mutex<MuseInstallState>>;
+
+const MUSE_PARSE_API: &str =
+    "https://easymuse.cn/api/parse?input=9PPFK9B2FP5M";
+
+fn muse_arch() -> &'static str {
+    if cfg!(target_arch = "aarch64") { "arm64" } else { "x64" }
+}
+
+fn b64_decode(s: &str) -> Option<Vec<u8>> {
+    fn val(c: u8) -> Option<u32> {
+        match c {
+            b'A'..=b'Z' => Some((c - b'A') as u32),
+            b'a'..=b'z' => Some((c - b'a' + 26) as u32),
+            b'0'..=b'9' => Some((c - b'0' + 52) as u32),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    }
+    let bytes: Vec<u8> = s.bytes().filter(|b| *b != b'=').collect();
+    let mut out = Vec::new();
+    for chunk in bytes.chunks(4) {
+        let mut acc: u32 = 0;
+        for (i, b) in chunk.iter().enumerate() {
+            acc |= val(*b)? << (18 - 6 * i);
+        }
+        out.push((acc >> 16) as u8);
+        if chunk.len() > 2 { out.push((acc >> 8) as u8); }
+        if chunk.len() > 3 { out.push(acc as u8); }
+    }
+    Some(out)
+}
+
+fn sha256_b64_matches(path: &Path, expect_b64: &str) -> bool {
+    if expect_b64.is_empty() { return true; }
+    let Some(expect) = b64_decode(expect_b64) else { return false };
+    let Ok(data) = std::fs::read(path) else { return false };
+    let hex = sha256_hex(&data);
+    let got: Vec<u8> = (0..hex.len()).step_by(2)
+        .filter_map(|i| u8::from_str_radix(&hex[i..i + 2], 16).ok())
+        .collect();
+    got == expect
+}
+
+#[cfg(windows)]
+fn powershell(script: &str) -> Result<String, String> {
+    let out = no_window(&mut Command::new("powershell"))
+        .args(["-NoProfile", "-ExecutionPolicy", "Bypass",
+               "-Command", script])
+        .output().map_err(|e| format!("powershell: {e}"))?;
+    let text = String::from_utf8_lossy(&out.stdout).to_string()
+        + &String::from_utf8_lossy(&out.stderr);
+    if out.status.success() { Ok(text) } else { Err(text.trim().to_string()) }
+}
+
+#[cfg(windows)]
+fn muse_installed_version() -> Option<String> {
+    let out = powershell(
+        "(Get-AppxPackage -Name Facebook.Muse).Version.ToString()").ok()?;
+    let v = out.trim().lines().next()?.trim().to_string();
+    if v.is_empty() { None } else { Some(v) }
+}
+
+fn install_muse(sh: &Sh, state: &MuseInstall) {
+    let set = |s: MuseInstallState| *state.lock().unwrap() = s;
+    let work = |state: &MuseInstall| -> Result<String, String> {
+        #[cfg(not(windows))]
+        {
+            let _ = state;
+            return Err("Muse 客户端只有 Windows 版，请在 Windows 电脑上安装".into());
+        }
+        #[cfg(windows)]
+        {
+            if let Some(v) = muse_installed_version() {
+                let _ = powershell(
+                    "Start-Process 'shell:AppsFolder\\Facebook.Muse_8xx8rvfyw5nnt!App'");
+                return Ok(format!("Muse 已安装（v{v}），已为你打开"));
+            }
+            set(MuseInstallState::Working("正在解析最新版…".into()));
+            let text = https::get_text(MUSE_PARSE_API, Duration::from_secs(60))?;
+            let v: serde_json::Value = serde_json::from_str(&text)
+                .map_err(|e| format!("解析接口返回异常: {e}"))?;
+            let files = v["files"].as_array()
+                .ok_or("解析接口没有文件列表")?;
+            let arch = muse_arch();
+            let pick = |kind: &str| files.iter().find(|f| {
+                f["kind"].as_str() == Some(kind)
+                    && (kind == "main" || f["arch"].as_str() == Some(arch))
+            });
+            let dep = pick("dependency");
+            let main = pick("main").ok_or("没找到 Muse 主安装包")?;
+            let dir = sh.lock().unwrap().cfg_dir.join("muse-install");
+            std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+            let mut paths: Vec<PathBuf> = Vec::new();
+            for f in [dep, Some(main)].into_iter().flatten() {
+                let name = f["filename"].as_str().unwrap_or("package.msix");
+                let size = f["size"].as_u64().unwrap_or(0);
+                let sha = f["sha256"].as_str().unwrap_or("");
+                let dest = dir.join(name);
+                let label = if f["kind"].as_str() == Some("main") {
+                    "Muse 主包"
+                } else { "依赖包" };
+                if dest.exists() && sha256_b64_matches(&dest, sha) {
+                    set(MuseInstallState::Working(
+                        format!("{label}已下载，校验通过")));
+                } else {
+                    let path = f["downloadPath"].as_str()
+                        .ok_or("文件没有下载入口")?;
+                    let url = format!("https://easymuse.cn{path}");
+                    let part = dir.join(format!("{name}.part"));
+                    let st = state.clone();
+                    https::download(&url, &part, Duration::from_secs(1800),
+                        &mut |got| {
+                            let pct = if size > 0 {
+                                got.saturating_mul(100) / size
+                            } else { 0 };
+                            *st.lock().unwrap() = MuseInstallState::Working(
+                                format!("正在下载{label}… {pct}% ({:.0}/{:.0} MB)",
+                                    got as f64 / 1_048_576.0,
+                                    size as f64 / 1_048_576.0));
+                        })?;
+                    if !sha256_b64_matches(&part, sha) {
+                        let _ = std::fs::remove_file(&part);
+                        return Err(format!("{label} SHA256 校验失败，已删除，请重试"));
+                    }
+                    std::fs::rename(&part, &dest).map_err(|e| e.to_string())?;
+                }
+                paths.push(dest);
+            }
+            set(MuseInstallState::Working("下载完成，正在安装…".into()));
+            // Dependency first; if a newer runtime is already present
+            // Add-AppxPackage errors, which must not block the main pkg.
+            for (i, p) in paths.iter().enumerate() {
+                let script = format!(
+                    "Add-AppxPackage -Path '{}' -ForceApplicationShutdown",
+                    p.display().to_string().replace('\'', "''"));
+                match powershell(&script) {
+                    Ok(_) => {}
+                    Err(e) if i + 1 < paths.len() => {
+                        sh.lock().unwrap().log(format!(
+                            "muse dep install note: {}", &e[..e.len().min(300)]));
+                    }
+                    Err(e) => return Err(format!("安装失败: {}",
+                        &e[..e.len().min(400)])),
+                }
+            }
+            let _ = powershell(
+                "Start-Process 'shell:AppsFolder\\Facebook.Muse_8xx8rvfyw5nnt!App'");
+            let ver = muse_installed_version().unwrap_or_default();
+            Ok(if ver.is_empty() {
+                "Muse 安装完成，已为你打开".into()
+            } else {
+                format!("Muse v{ver} 安装完成，已为你打开")
+            })
+        }
+    };
+    match work(state) {
+        Ok(msg) => {
+            sh.lock().unwrap().log(format!("muse install: {msg}"));
+            set(MuseInstallState::Done(msg));
+        }
+        Err(e) => {
+            sh.lock().unwrap().log(format!("muse install failed: {e}"));
+            set(MuseInstallState::Error(e));
+        }
+    }
+}
+
 struct App {
     sh: Sh,
     tab: usize,
@@ -1735,6 +1917,7 @@ struct App {
     import_code: String,
     upd: Upd,
     upd_dismissed: bool,
+    muse_install: MuseInstall,
     peers: Arc<Mutex<Result<Vec<PeerInfo>, String>>>,
     peers_at: Option<Instant>,
 #[cfg(windows)] _tray: Option<tray_icon::TrayIcon>,
@@ -1820,7 +2003,9 @@ impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // Faster repaint while an update downloads so the % moves.
         let downloading = matches!(*self.upd.lock().unwrap(),
-            UpdateState::Downloading(..));
+            UpdateState::Downloading(..))
+            || matches!(*self.muse_install.lock().unwrap(),
+                MuseInstallState::Working(_));
         ctx.request_repaint_after(Duration::from_millis(
             if downloading { 200 } else { 1000 }));
         // Tray events are handled via set_event_handler (see make_tray):
@@ -2137,6 +2322,47 @@ impl eframe::App for App {
                                 self.import_pairing();
                             }
                         });
+                    });
+                    // One-click Muse Windows client install (v0.6.2)
+                    ui.add_space(14.0);
+                    egui::Frame::none().fill(light).rounding(14.0)
+                        .stroke(egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(0xe2, 0xe5, 0xf0)))
+                        .inner_margin(egui::Margin::same(16.0)).show(ui, |ui| {
+                        ui.label(egui::RichText::new("Muse Windows 客户端").size(15.0).strong());
+                        ui.add_space(2.0);
+                        ui.label(egui::RichText::new(
+                            "还没装 Muse？一键下载官方安装包并直接安装（微软 CDN 直链，含依赖包）")
+                            .size(12.0).weak());
+                        ui.add_space(8.0);
+                        let muse_state = self.muse_install.lock().unwrap().clone();
+                        let working = matches!(muse_state, MuseInstallState::Working(_));
+                        let btn = egui::Button::new(egui::RichText::new(
+                            if working { "安装中…" } else { "一键下载并安装 Muse" })
+                            .size(15.0).color(egui::Color32::WHITE))
+                            .fill(blue).rounding(10.0)
+                            .min_size(egui::vec2(ui.available_width(), 42.0));
+                        if ui.add_enabled(!working, btn).clicked() {
+                            *self.muse_install.lock().unwrap() =
+                                MuseInstallState::Working("正在解析最新版…".into());
+                            let (sh2, st2) = (self.sh.clone(), self.muse_install.clone());
+                            std::thread::spawn(move || install_muse(&sh2, &st2));
+                        }
+                        match &muse_state {
+                            MuseInstallState::Working(m) => {
+                                ui.add_space(6.0);
+                                ui.label(egui::RichText::new(m).size(13.0).color(blue));
+                            }
+                            MuseInstallState::Done(m) => {
+                                ui.add_space(6.0);
+                                ui.colored_label(egui::Color32::from_rgb(0x2e, 0xa8, 0x4e), m);
+                            }
+                            MuseInstallState::Error(m) => {
+                                ui.add_space(6.0);
+                                ui.colored_label(egui::Color32::from_rgb(0xc0, 0x30, 0x30),
+                                    format!("安装失败: {m}"));
+                            }
+                            MuseInstallState::Idle => {}
+                        }
                     });
                     if !is_admin() {
                         ui.add_space(8.0);
@@ -2820,6 +3046,7 @@ fn main() {
         proxy_target: "127.0.0.1:".into(), status: String::new(), pair_code: String::new(),
         import_code: String::new(),
         upd, upd_dismissed: false,
+        muse_install: Arc::new(Mutex::new(MuseInstallState::Idle)),
         peers: Arc::new(Mutex::new(Ok(vec![]))), peers_at: None,
         #[cfg(windows)] _tray: None,
     };

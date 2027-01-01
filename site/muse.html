@@ -1,0 +1,60 @@
+<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" type="image/png" href="logo.png">
+<title>下载 Muse Windows 客户端 — EasyMuse.cn</title>
+<meta name="description" content="一键下载 Muse from Meta Windows 客户端官方安装包（微软 CDN 直链，302 跳转，不经本站转发）。含 WindowsAppRuntime 依赖包。">
+<style>
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,"Microsoft YaHei",sans-serif;color:#14172e;background:linear-gradient(180deg,#eef1ff 0,#f8f9fd 420px,#fff 100%)}
+.wrap{max-width:860px;margin:0 auto;padding:56px 24px;text-align:center}
+h1{font-size:40px;margin:0 0 10px}.sub{color:#5a5f7a;line-height:1.65;margin:0 auto 28px;max-width:620px}
+.card{background:#fff;border:1px solid #e6e9f5;border-radius:18px;padding:24px;text-align:left;margin:16px 0}
+.card b{font-size:17px}.meta{color:#8a8fa8;font-size:13px;margin:6px 0 14px;word-break:break-all}
+.btn{display:inline-block;background:#4a5fd6;color:#fff;padding:13px 28px;border-radius:12px;text-decoration:none;font-size:16px;font-weight:600;margin-right:8px}
+.btn.dep{background:#23263d}.copy{background:#eef1ff;color:#14172e;border:0;padding:13px 20px;border-radius:12px;font-size:15px;cursor:pointer}
+input{width:100%;padding:13px 16px;border:1px solid #d8dcf0;border-radius:12px;font-size:15px}
+.row{display:flex;gap:10px}.row button{background:#4a5fd6;color:#fff;border:0;padding:0 26px;border-radius:12px;font-size:15px;font-weight:600;cursor:pointer}
+.note{color:#5a5f7a;font-size:14px;line-height:1.75;text-align:left}
+.err{color:#c03030}
+</style></head><body><div class="wrap">
+<h1>下载 Muse Windows 客户端</h1>
+<p class="sub">Muse from Meta 官方安装包，来自微软商店 CDN。点击直接下载（302 跳转直连微软，不经本站转发文件）。地区受限装不了商店版时，用这个源包手动安装。</p>
+<div id="list"><p class="sub">正在解析最新版…</p></div>
+<div class="card"><b>解析其他微软商店应用</b>
+<div class="meta">粘贴商店链接或产品 ID（如 9PPFK9B2FP5M）</div>
+<div class="row"><input id="inp" placeholder="https://apps.microsoft.com/detail/9PPFK9B2FP5M">
+<button id="go">解析</button></div></div>
+<div class="card note"><b>安装顺序</b>
+<p>1. 先装依赖包 Microsoft.WindowsAppRuntime.2（按你的 CPU 选 x64 / arm64，已装过可跳过）；<br>
+2. 再装主包 Facebook.Muse_*.msixbundle，双击或 PowerShell <code>Add-AppxPackage -Path .\文件</code>；<br>
+3. 装好后在开始菜单打开 Muse 登录。也可以装 EasyMuse，在客户端里一键下载并自动安装。</p>
+<p>系统要求：Windows 10 2004（19041）或更高 / Windows 11，x64 或 Arm64。安装包签名与哈希以微软官方为准，本站只做链接解析与跳转。</p></div>
+<p><a href="/">← 回 EasyMuse.cn 首页</a></p>
+</div>
+<script>
+function fmt(n){if(!n)return '';var u=['B','KB','MB','GB'],i=0;while(n>=1024&&i<3){n/=1024;i++}return n.toFixed(1)+' '+u[i]}
+function esc(s){return String(s||'').replace(/[&<>"']/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})}
+function render(d){
+  var el=document.getElementById('list');var h='';
+  d.files.forEach(function(f){
+    var tag=f.kind==='main'?'主安装包':'依赖包 '+(f.arch||'');
+    h+='<div class="card"><b>'+esc(tag)+' · '+esc(f.filename)+'</b>'
+      +'<div class="meta">'+fmt(f.size)+(f.expiresAt?' · 直链有效至 '+new Date(f.expiresAt*1000).toLocaleString():'')+'</div>'
+      +'<a class="btn'+(f.kind==='main'?'':' dep')+'" href="'+esc(f.downloadPath)+'" rel="noreferrer">直接下载</a>'
+      +'<button class="copy" data-url="'+esc(f.directUrl)+'">复制直链</button></div>';
+  });
+  el.innerHTML=h||'<p class="err">没有可下载文件</p>';
+  el.querySelectorAll('.copy').forEach(function(b){b.onclick=function(){
+    navigator.clipboard.writeText(b.dataset.url).then(function(){b.innerText='已复制';});};});
+}
+function parse(input){
+  var el=document.getElementById('list');el.innerHTML='<p class="sub">正在解析…</p>';
+  fetch('/api/parse',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({input:input})})
+  .then(function(r){return r.json().then(function(d){if(!r.ok)throw new Error(d.error||r.status);return d})})
+  .then(render)
+  .catch(function(e){el.innerHTML='<p class="err">解析失败：'+esc(e.message)+'</p>'});
+}
+document.getElementById('go').onclick=function(){parse(document.getElementById('inp').value.trim()||'9PPFK9B2FP5M')};
+document.getElementById('inp').addEventListener('keydown',function(e){if(e.key==='Enter')document.getElementById('go').click()});
+parse('9PPFK9B2FP5M');
+</script></body></html>
