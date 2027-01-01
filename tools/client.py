@@ -26,7 +26,43 @@ Pairing (preferred flow: Muse creates the network, PC joins):
   client.py join "EasyMuse://pair/<base64>"   # pair + start cloud EasyTier
                                                # (no-tun + socks5 11080)
 """
-import argparse, base64, json, os, secrets, subprocess, sys, urllib.request, urllib.parse
+import argparse, base64, ipaddress, json, os, secrets, socket, subprocess, sys, urllib.request, urllib.parse
+
+def resolve_peer(uri):
+    """Cloud DNS may be blocked or return a fake-ip (198.18.0.0/15)
+    that EasyTier cannot dial; resolve the peer host over DoH and
+    hand EasyTier the real IP instead. Falls back to the original
+    URI on any failure."""
+    u = urllib.parse.urlparse(uri)
+    host = u.hostname or ""
+    try:
+        ipaddress.ip_address(host)
+        return uri  # already an IP
+    except ValueError:
+        pass
+    try:
+        resolved = socket.gethostbyname(host)
+        if ipaddress.ip_address(resolved) not in ipaddress.ip_network("198.18.0.0/15"):
+            return uri  # system DNS gave a real address
+    except Exception:
+        pass
+    for doh in ("https://dns.google/resolve?name={}&type=A",
+                "https://cloudflare-dns.com/dns-query?name={}&type=A"):
+        try:
+            req = urllib.request.Request(
+                doh.format(urllib.parse.quote(host)),
+                headers={"accept": "application/dns-json"})
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                ans = json.loads(resp.read()).get("Answer", [])
+            for a in ans:
+                if a.get("type") == 1:
+                    ip = a["data"]
+                    netloc = ip + (f":{u.port}" if u.port else "")
+                    print(f"peer {host} resolved via DoH -> {ip}")
+                    return urllib.parse.urlunparse(u._replace(netloc=netloc))
+        except Exception:
+            continue
+    return uri
 
 def main():
     ap = argparse.ArgumentParser()
@@ -67,17 +103,27 @@ def main():
         if a.cmd == "join" or (a.cmd == "create" and "--join" in a.args):
             core = os.path.expanduser(
                 "~/workspace/tools/easytier/easytier-linux-x86_64/easytier-core")
+            # Secret via env, not argv (visible in ps).
             cmd = [core, "--network-name", info["network_name"],
-                   "--network-secret", info["secret"],
                    "--no-tun", "true", "-d", "--socks5", "11080",
+                   "-r", "15888",
                    # [Muse云端] suffix = system type on the 设备 page
                    "--hostname", "muse-cloud [Muse云端]"]
             for peer in info["peers"].split(","):
                 if peer.strip():
-                    cmd += ["-p", peer.strip()]
-            proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL,
-                                    stderr=subprocess.DEVNULL,
-                                    start_new_session=True)
+                    cmd += ["-p", resolve_peer(peer.strip())]
+            env = dict(os.environ, ET_NETWORK_SECRET=info["secret"])
+            log_path = os.path.expanduser(
+                "~/workspace/tools/easytier/run/easymuse-join.log")
+            os.makedirs(os.path.dirname(log_path), exist_ok=True)
+            with open(log_path, "ab") as log:
+                proc = subprocess.Popen(cmd, stdout=log,
+                                        stderr=subprocess.STDOUT,
+                                        start_new_session=True, env=env)
+            pid_path = os.path.expanduser(
+                "~/workspace/tools/easytier/run/easymuse-join.pid")
+            with open(pid_path, "w") as f:
+                f.write(str(proc.pid))
             print(f"easytier started pid={proc.pid} socks5=127.0.0.1:11080")
         return
     token = os.environ.get("MUSE_SYNC_TOKEN", "")

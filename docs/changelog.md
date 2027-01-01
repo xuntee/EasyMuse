@@ -1,5 +1,20 @@
 # changelog
 
+## 未发布 (2027-01-01) Muse 侧 client.py 组网修复
+
+- 云端重启后用 `tools/client.py join` 组网失败：系统 DNS 把
+  public.easymuse.cn 解析成 fake-ip（198.18.0.0/15），EasyTier
+  拨不通、peer 列表只有本机。client.py 新增 resolve_peer：
+  系统 DNS 给 fake-ip 或失败时改走 DoH（dns.google /
+  cloudflare-dns）解析真实 IP 再交给 EasyTier。
+- 网络密钥改经环境变量 ET_NETWORK_SECRET 传递，不再出现在
+  easytier-core 命令行（ps 可见）；显式 `-r 15888` rpc portal，
+  日志与 pid 落 ~/workspace/tools/easytier/run/。
+- 实测（2027-01-01 中午，云端重启后）：client.py join 成功入网
+  muse-8c9b7a1caa9d，云端 10.126.126.3；ZB-WORKS
+  10.126.126.1、ZM-SMT 10.126.126.2 均为 relay(2) 经公共节点
+  中继（直连仍未打通），两台 health 均 HTTP 200。
+
 - 发布规矩（2027-01-01 用户定）：GitHub Release 每版必须写中英文改进说明，
   正文存 docs/releases/vX.Y.Z.md，流程见 docs/releasing.md。v0.5.5 已补齐
   （含未单独发 Release 的 v0.5.4 改进）。
